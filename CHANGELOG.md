@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`status.json` says where the run stops and how long it has left
+  (GPU-549).** With `max_steps` set it carries `final_step`, and once a step
+  has been timed `remaining_seconds`: the steps left times a moving average of
+  this process's own step time, with the time blocked on saves taken out, so
+  one checkpoint does not push the estimate up. After a resume or a fork it
+  counts only the steps left, and says nothing until it has timed one of its
+  own. A run without `max_steps` has neither field - its end is its data's,
+  and an ETA made up from it would be wrong. The platform reads them for the
+  run page's progress bar.
+
 ## 0.21.2 — 2026-11-28
 
 ### Fixed

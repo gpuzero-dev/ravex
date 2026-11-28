@@ -756,8 +756,11 @@ names a *new* store; an existing one keeps the id it was born with and says so
 in the log.
 
 `status.json` is **where it has got to**: `running`, `finished` or `failed`,
-the last step, and when that was written. Overwritten at every checkpoint and
-at exit.
+the last step, and when that was written. With `max_steps` it also has
+`final_step`, the step the run stops at, and once a step has been timed
+`remaining_seconds`, the steps left at the pace of the steps so far, saves left
+out (GPU-549). A run that ends with its data has neither: Ravex does not guess
+an end it does not know. Overwritten at every checkpoint and at exit.
 
 **A name is not an id.** The name is what somebody reads and may repeat between
 experiments — three runs called `baseline` is normal. The id is what gets

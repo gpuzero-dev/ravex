@@ -10,7 +10,8 @@ same run coming back; if it rewrote the file, the id would change under
 everything that had quoted it.
 
 ``status.json`` is **where it has got to**: running, finished or failed, the
-last step, the time of that answer. It is overwritten as the run goes, which is
+last step, the time of that answer, and with ``max_steps`` the step it stops at
+and the seconds it has left (GPU-549). It is overwritten as the run goes, which is
 also why it cannot live in the first file.
 
 **An id is not a name.** The name is what somebody reads and can repeat between

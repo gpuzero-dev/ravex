@@ -336,3 +336,56 @@ def test_a_run_json_this_execution_wrote_is_the_nodes_own(tmp_path):
     which no other node has - the case the warning is for."""
     assert not _knows(_node(tmp_path, record={"run_id": "r-1a2b"}, inherited=False))
     assert not _knows(_node(tmp_path))
+
+
+class TestHowFarTheRunHasToGo:
+    """``status.json`` says where the run stops and how long it has left
+    (GPU-549), so the platform can draw a bar and an ETA without computing
+    anything about training."""
+
+    def test_with_max_steps_it_says_the_end_and_the_time_left(self, storage):
+        @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, max_steps=10, metrics_every=1)
+        def train():
+            tiny(3)
+
+        train()
+        status = ravex.runs.describe(str(storage))["status"]
+        assert status["step"] == 3 and status["final_step"] == 10
+        assert status["remaining_seconds"] >= 0
+
+    def test_without_max_steps_it_guesses_nothing(self, storage):
+        @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, metrics_every=1)
+        def train():
+            tiny(3)
+
+        train()
+        status = ravex.runs.describe(str(storage))["status"]
+        assert "final_step" not in status and "remaining_seconds" not in status
+
+    def test_a_resume_counts_only_the_steps_left(self, storage, monkeypatch):
+        @ravex.train_loop(backend="torch_save", checkpoint_every=2, max_steps=10, metrics_every=1)
+        def train():
+            tiny(2)
+
+        train()
+        # A clock that moves one second per step and never otherwise, so the
+        # estimate is exactly the steps left.
+        clock = [0.0]
+        monkeypatch.setattr(ravex._runtime.time, "perf_counter", lambda: clock[0])
+
+        @ravex.train_loop(backend="torch_save", checkpoint_every=2, max_steps=10, metrics_every=1)
+        def resumed():
+            model = torch.nn.Linear(4, 2)
+            optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+            ravex.track(model=model, optimizer=optimizer)
+            for _ in range(2):
+                ravex.batch_boundary()
+                clock[0] += 1.0
+                model(torch.randn(2, 4)).sum().backward()
+                optimizer.step()
+                optimizer.zero_grad()
+
+        resumed()
+        status = ravex.runs.describe(str(storage))["status"]
+        assert status["step"] == 4 and status["final_step"] == 10
+        assert status["remaining_seconds"] == 6 * 1.0

@@ -364,6 +364,12 @@ class RavexRuntime:
         #: takes all three out of the wall-clock (GPU-522).
         self._spent: Dict[str, float] = {"data_wait": 0.0, "checkpoint": 0.0, "comm": 0.0}
         self._spent_mark: Dict[str, float] = dict(self._spent)
+        #: Seconds a step takes, saves left out, as a moving average of this
+        #: process's own steps: what ``status.json`` multiplies by the steps
+        #: left to say how long the run has to go (GPU-549). None until a
+        #: step has been measured, so a resumed process says nothing it has
+        #: not seen itself.
+        self._step_seconds: Optional[float] = None
         #: The run's goodput accounting, carried in the checkpoint (GPU-522),
         #: and when this process started: its start and its resume are
         #: wall-clock that trains nothing.
@@ -1286,10 +1292,24 @@ class RavexRuntime:
             logger.warning("Cannot record this run: %s", exc)
 
     def _status_extra(self) -> Optional[Dict[str, Any]]:
-        """What ``status.json`` says beyond the state and the step."""
-        if self._resume_notice is None:
-            return None
-        return {"notice": self._resume_notice}
+        """What ``status.json`` says beyond the state and the step: a resume's
+        notice, and where the run stops and how long it has to go (GPU-549).
+
+        ``final_step`` is ``max_steps``, the only end Ravex knows for sure: a
+        run that ends with its data or its epochs has none, and says none
+        rather than a guess. ``remaining_seconds`` is the steps left times
+        this process's pace (:attr:`_step_seconds`), so after a resume or a
+        fork it counts only what is left; absent until a step is measured.
+        """
+        extra: Dict[str, Any] = {}
+        if self._resume_notice is not None:
+            extra["notice"] = self._resume_notice
+        if self.config.max_steps:
+            final = int(self.config.max_steps)
+            extra["final_step"] = final
+            if self._step_seconds is not None:
+                extra["remaining_seconds"] = round(max(0, final - self.registry.step_count) * self._step_seconds, 1)
+        return extra or None
 
     def _record_status(self, state: str) -> None:
         """Overwrite `status.json`. Cheap enough for every checkpoint."""
@@ -1503,6 +1523,10 @@ class RavexRuntime:
             values["train/step_seconds"] = prepare(
                 "train/step_seconds", (now - mark_time) / (step - mark_step)
             )
+            # A save's block is not the steps' pace: a checkpoint in the window
+            # would otherwise push the estimate up for the windows after it.
+            pace = max(0.0, now - mark_time - (self._spent["checkpoint"] - spent_mark["checkpoint"])) / (step - mark_step)
+            self._step_seconds = pace if self._step_seconds is None else 0.8 * self._step_seconds + 0.2 * pace
             # Where the steps' time went besides the steps: per step, so the
             # three sit on the same scale as train/step_seconds (GPU-522).
             for cause, value in self._spent.items():
