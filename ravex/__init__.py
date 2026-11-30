@@ -70,6 +70,38 @@ def __dir__() -> list[str]:
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
+_collector_registered = False
+
+
+def _collect_before_finalizing() -> None:
+    """Collect reference cycles while the interpreter can still run threads (GPU-547).
+
+    An FSDP model sits in reference cycles, so ``destroy_process_group()`` does
+    not free it, nor the gloo group its device mesh holds: only a collection
+    does, and without one that is the collection ``Py_FinalizeEx`` runs. The
+    group's destructor then wakes its worker threads, a worker releasing a
+    finished collective needs the GIL to drop that collective's tensors, and a
+    thread asking for the GIL during finalization is ended with
+    ``pthread_exit``, whose unwinding crosses a ``noexcept`` destructor:
+    ``terminate called without an active exception``, SIGABRT, and a run that
+    finished exits -6. Measured without Ravex in the process, plain torch
+    2.15: 3 runs in 240 under CI load, none in 480 with a collection before
+    finalization. ``atexit`` callbacks run before it starts, so this is that
+    collection, for every script that uses the decorator.
+    """
+    import gc
+
+    gc.collect()
+
+
+def _collect_before_finalizing_once() -> None:
+    global _collector_registered
+    if not _collector_registered:
+        import atexit
+
+        atexit.register(_collect_before_finalizing)
+        _collector_registered = True
+
 
 def train_loop(
     _function: Optional[_F] = None,
@@ -146,6 +178,7 @@ def train_loop(
         def wrapper(*args: object, **kwargs: object):
             from ravex._runtime import Preempted
 
+            _collect_before_finalizing_once()
             _activate(**overrides)
             preempted = False
             stopped = None

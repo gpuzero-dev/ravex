@@ -14,6 +14,19 @@
   and an ETA made up from it would be wrong. The platform reads them for the
   run page's progress bar.
 
+### Fixed
+
+- **A finished FSDP run no longer dies at exit with SIGABRT (GPU-547).**
+  `terminate called without an active exception`, now and then, on one rank
+  of a gloo job after the last step: the run had finished and exited -6,
+  which torchrun and smith read as a crash. The cause is in torch and shows
+  without Ravex too: an FSDP model sits in reference cycles, so its gloo group
+  outlives `destroy_process_group()` until the collection the interpreter
+  runs while it finalizes, and a gloo worker that needs the GIL then is ended
+  mid-destructor. Measured on torch 2.15 under CI load: 3 runs in 240 without
+  Ravex, 1 in 60 with it. A function decorated with `train_loop` now collects
+  those cycles from an `atexit` hook, before finalization starts: 0 in 480.
+
 ## 0.21.2 — 2026-11-28
 
 ### Fixed

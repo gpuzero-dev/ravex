@@ -60,6 +60,26 @@ class TestTheBoundary:
         train()
         assert torch.nn.Module.train is original_train
 
+    def test_cycles_are_collected_before_the_interpreter_finalizes(self, storage, monkeypatch):
+        """GPU-547: a gloo group left to the collection inside finalization
+        aborted a finished FSDP run 1 time in 80. The crash itself needs torchrun
+        and CI load; what is pinned here is the mechanism of the fix, registered
+        once however many runs a process makes."""
+        import atexit
+
+        registered = []
+        monkeypatch.setattr(atexit, "register", registered.append)
+        monkeypatch.setattr(ravex, "_collector_registered", False)
+
+        @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
+        def train():
+            tiny_loop()
+
+        train()
+        train()
+        # torch registers hooks of its own on the way (`dump_compile_times`).
+        assert registered.count(ravex._collect_before_finalizing) == 1
+
     def test_an_exception_still_tears_down(self, storage):
         """The `finally`, which is the whole reason this is a decorator.
 
