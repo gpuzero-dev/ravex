@@ -68,7 +68,7 @@ import hashlib
 import json
 import logging
 import os
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger("ravex")
@@ -255,7 +255,6 @@ class AuditTrail:
         self._config_sha256 = config_digest(config)
         self._pending: List[Tuple[int, Dict[str, str], str]] = []
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ravex-audit")
-        self._last: Optional[Future] = None
 
     def saved(self, step: int, metadata: Dict[str, str]) -> None:
         """A save for ``step`` has returned: every earlier one is durable."""
@@ -274,7 +273,7 @@ class AuditTrail:
         durable = list(durable)
         if not durable:
             return
-        self._last = self._executor.submit(self._write, durable)
+        self._executor.submit(self._write, durable)
 
     def _write(self, durable: List[Tuple[int, Dict[str, str], str]]) -> None:
         for step, metadata, written_at in durable:

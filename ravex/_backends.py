@@ -698,11 +698,7 @@ class MoonclipBackend(CheckpointBackend):
         return sorted(steps)
 
     def pin(self, step: int) -> bool:
-        pin = getattr(self._manager, "pin", None)
-        if pin is None:
-            # A Moonclip from before pin() existed (GPU-154).
-            return False
-        return bool(pin(int(step)))
+        return bool(self._manager.pin(int(step)))
 
     def load_step(self, step: int) -> Optional[Dict[str, Any]]:
         try:
@@ -726,15 +722,7 @@ class MoonclipBackend(CheckpointBackend):
         few kilobytes holding the whole template — the structure, every shape
         and dtype, and everything that was never a tensor — and Moonclip reads
         only the byte range it occupies rather than the rank's pack.
-
-        Needs Moonclip >= 0.1.0 for ``load_tensors``/``describe_state_dict``.
-        On anything older this returns None and the caller loads, which is what
-        it did before this existed: slower, never wrong.
         """
-        if not hasattr(self._manager, "load_tensors") or not hasattr(
-            self._moonclip, "describe_state_dict"
-        ):
-            return None
         try:
             snapshots = self._manager.list_snapshots()
         except Exception as exc:  # pragma: no cover - defensive

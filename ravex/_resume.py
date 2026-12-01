@@ -281,7 +281,6 @@ class ResumeManager:
         # rank's own, which is what tells a fresh run apart from a checkpoint
         # sitting on the wrong machine.
         self.config = config
-        self.attempted = False
         self.restored_step: Optional[int] = None
         #: Framework state carried by the checkpoint that was applied, exactly
         #: as it was written: ``{"framework": ..., "state": ...}``, or None.
@@ -319,7 +318,6 @@ class ResumeManager:
         ``per_rank`` says the checkpoint lives in one store per rank, which
         makes "the latest" a question the ranks have to answer together.
         """
-        self.attempted = True
         # A per-rank store holds each rank's own random state already; only a
         # checkpoint rank 0 wrote for everybody needs each rank's record beside
         # it (GPU-548).

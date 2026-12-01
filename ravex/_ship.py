@@ -44,6 +44,7 @@ from types import SimpleNamespace
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 from ravex._metrics import HEADER_CHUNK, METRICS_DIR
+from ravex._runs import read_json
 
 logger = logging.getLogger("ravex")
 
@@ -72,15 +73,6 @@ class _Rejected(Exception):
 
 class _Unknown(Exception):
     """The backend does not know this run yet."""
-
-
-def _read_json(path: str) -> Optional[Dict[str, Any]]:
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except (OSError, ValueError):
-        return None
-    return payload if isinstance(payload, dict) else None
 
 
 def _read_lines(path: str) -> List[Dict[str, Any]]:
@@ -352,7 +344,7 @@ class Shipper:
     # ─── what goes over the wire ─────────────────────────────────────
 
     def _run_id(self) -> str:
-        record = _read_json(os.path.join(self.store, "run.json"))
+        record = read_json(os.path.join(self.store, "run.json"))
         run_id = record.get("run_id") if record else None
         if not run_id:
             # Not written yet: rank 0 writes it at the first step. The same
@@ -361,11 +353,11 @@ class Shipper:
         return str(run_id)
 
     def _send_run(self) -> None:
-        record = _read_json(os.path.join(self.store, "run.json"))
+        record = read_json(os.path.join(self.store, "run.json"))
         if record is None:
             raise _Unknown("run.json is not in %s yet" % self.store)
         document = dict(record)
-        document["status"] = _read_json(os.path.join(self.store, "status.json")) or {}
+        document["status"] = read_json(os.path.join(self.store, "status.json")) or {}
         document["store_uri"] = self.store_uri
         self._post("/api/ingest/runs", document)
 
@@ -484,7 +476,7 @@ def lock_store(store: str) -> Optional[Any]:
 
 def recorded_store_uri(store: str) -> Optional[str]:
     """The bucket address in the store's ``run.json``, if it names one."""
-    record = _read_json(os.path.join(store, "run.json")) or {}
+    record = read_json(os.path.join(store, "run.json")) or {}
     storage = (record.get("config") or {}).get("storage") or {}
     if storage.get("type") in ("s3", "r2") and storage.get("bucket"):
         return describe_store(SimpleNamespace(is_remote=True, path=store, **{

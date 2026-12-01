@@ -229,7 +229,6 @@ class RavexRuntime:
         #: be had, which is not the same as "not tried yet" and must not be
         #: retried every round — see `_replication_link`.
         self._ring_link: Any = None
-        self._last_replicated_step: Optional[int] = None
         self._leader_optimizer_id: Optional[int] = None
         self._checkpoint_due = False
         self._resume_attempted = False
@@ -1047,15 +1046,11 @@ class RavexRuntime:
         except Exception:
             pass
         for model in models:
-            try:
-                # With the keyword arguments, where a Hugging Face model gets
-                # its `input_ids`: the tokens the throughput counts (GPU-436).
-                self._iteration_hooks[id(model)] = model.register_forward_pre_hook(
-                    hook, prepend=True, with_kwargs=True
-                )
-            except TypeError:
-                # torch before 2.0 has neither `prepend` nor `with_kwargs`.
-                self._iteration_hooks[id(model)] = model.register_forward_pre_hook(hook)
+            # With the keyword arguments, where a Hugging Face model gets
+            # its `input_ids`: the tokens the throughput counts (GPU-436).
+            self._iteration_hooks[id(model)] = model.register_forward_pre_hook(
+                hook, prepend=True, with_kwargs=True
+            )
             self._watch_activations(model)
 
     def _forward_boundary(self, module: Any, args: Any, kwargs: Any = None) -> None:
@@ -4371,7 +4366,6 @@ class RavexRuntime:
             )
             return
 
-        self._last_replicated_step = step
         logger.info(
             "Replicated step %d to rank %d, and took rank %d's copy.",
             step,

@@ -446,21 +446,3 @@ def into_snapshot(unified: Dict[str, Any], key: str, step: int = 0) -> Dict[str,
         },
     }
 
-
-def convert(found, loader, live_names, key: str) -> Tuple[Dict[str, Any], Alignment]:
-    """Read, align, rename, wrap. The whole path in one call.
-
-    Returns the snapshot and the alignment that produced it. The alignment is
-    returned rather than logged and dropped because "it converted" and "it
-    converted everything" are different answers, and only the caller knows
-    whether a partial one is acceptable — a fine-tune that adds a head has
-    extra live parameters on purpose.
-    """
-    unified = unify(found, loader)
-    alignment = align(list(unified["model"]), live_names)
-    if not alignment.mapping:
-        raise CannotConvert(
-            "not one parameter name in this checkpoint matches the live model. "
-            + alignment.report()
-        )
-    return into_snapshot(rename(unified, alignment), key), alignment

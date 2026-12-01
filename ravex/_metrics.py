@@ -787,10 +787,6 @@ class MetricsSession:
         self._accepts_user = True
         self._lock = threading.Lock()
 
-    @property
-    def begun(self) -> bool:
-        return self._begun
-
     def begin(
         self,
         start_step: int,
