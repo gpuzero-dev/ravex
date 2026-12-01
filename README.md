@@ -227,6 +227,13 @@ count and the resume work: [docs/how-it-works.md](docs/how-it-works.md).
   they hold several), or `ravex import table metrics.csv --storage DIR` for
   any CSV or JSONL file of metrics, a row per step or a row per value;
   `ravex ship` then sends one to a backend like any other run.
+- **Slurm without internet on the compute nodes.** Metrics are written into
+  the store, so a run whose endpoint it cannot reach trains on, and
+  `ravex ship --storage DIR --endpoint URL` from the login node, on the shared
+  filesystem, sends what it never could: during the run, after it ends or
+  after a resume, every point once and all of it as one run, however many
+  GPUs it had. Two `ship` on one store at once are one too many: the second
+  exits 1 and leaves it to the first.
 
 ## Versioning and compatibility
 

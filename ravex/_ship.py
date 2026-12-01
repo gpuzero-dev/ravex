@@ -50,6 +50,9 @@ logger = logging.getLogger("ravex")
 #: Beside a segment's chunks: the names the backend has confirmed, one a line.
 LEDGER = ".shipped"
 
+#: In the store: held by the ``ravex ship`` that is sending it (GPU-541).
+SHIP_LOCK = ".ship.lock"
+
 #: Seconds a request may take before it counts as failed.
 TIMEOUT = 10.0
 
@@ -445,6 +448,38 @@ def combine(*uploaders: Any) -> Any:
             raise failure
 
     return both
+
+
+def lock_store(store: str) -> Optional[Any]:
+    """The store's ship lock, or None while another ``ravex ship`` holds it.
+
+    Two ships on one store - a cron on a cluster's login node that fires again
+    before the last one finished, or two people - would each queue the same
+    backlog and append to the same ledgers (GPU-541). The backend absorbs the
+    resend, but a ledger appended to from two machines over NFS is not
+    guaranteed whole. A kernel lock, not a file that exists, because a ship
+    killed halfway must not leave the store locked: the lock goes with the
+    process. ``flock`` on Linux is carried over NFS as a POSIX lock, so it
+    holds across the login nodes too.
+
+    Only ``ravex ship`` takes it. A training run sends on its own and must not
+    hold it, or the login node could not ship a run while it trains.
+    """
+    handle = open(os.path.join(store, SHIP_LOCK), "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def recorded_store_uri(store: str) -> Optional[str]:

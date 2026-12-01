@@ -254,30 +254,38 @@ def _ship(args) -> int:
     without the training: whoever outlives the run (the platform's agent, or a
     person) calls it until it says everything arrived.
     """
-    from ravex._ship import CLOSE_SECONDS, Shipper
+    from ravex._ship import CLOSE_SECONDS, Shipper, lock_store
 
     if not os.path.isfile(os.path.join(args.storage, "run.json")):
         print(f"ravex ship: {args.storage} holds no run.json, so it is not a run's store", file=sys.stderr)
         return 2
-    token = args.token or os.environ.get("RAVEX_METRICS_TOKEN") or None
-    # recover=True is the whole command: it queues every chunk the ledgers do
-    # not list as confirmed, and marks the run document for sending, so the
-    # final status goes too.
-    shipper = Shipper(args.endpoint, args.storage, token=token, recover=True)
-    steps = _held_checkpoints(args.storage)
-    if steps is not None:
-        # The list a resume is picked from. The backend's copy is whatever the
-        # run last managed to send, which after retention can name steps the
-        # store no longer holds - a resume the page offers and Ravex refuses.
-        shipper.checkpoints(steps)
-    shipper.close(timeout=args.wait if args.wait is not None else CLOSE_SECONDS)
-    left = shipper.pending
-    if left:
-        # Nothing is lost: the chunks stay, unconfirmed, for the next attempt.
-        print(f"ravex ship: {left} chunk(s) of {args.storage} did not reach {args.endpoint}", file=sys.stderr)
+    lock = lock_store(args.storage)
+    if lock is None:
+        # 1, like a backend that is down: whoever calls this until it says
+        # everything arrived calls it again, and finds the other one done.
+        print(f"ravex ship: another ravex ship is sending {args.storage}; try again when it ends", file=sys.stderr)
         return 1
-    print(f"{args.storage}: everything it holds is at {args.endpoint}")
-    return 0
+    # The lock goes when the handle closes, however this ends.
+    with lock:
+        token = args.token or os.environ.get("RAVEX_METRICS_TOKEN") or None
+        # recover=True is the whole command: it queues every chunk the ledgers do
+        # not list as confirmed, and marks the run document for sending, so the
+        # final status goes too.
+        shipper = Shipper(args.endpoint, args.storage, token=token, recover=True)
+        steps = _held_checkpoints(args.storage)
+        if steps is not None:
+            # The list a resume is picked from. The backend's copy is whatever the
+            # run last managed to send, which after retention can name steps the
+            # store no longer holds - a resume the page offers and Ravex refuses.
+            shipper.checkpoints(steps)
+        shipper.close(timeout=args.wait if args.wait is not None else CLOSE_SECONDS)
+        left = shipper.pending
+        if left:
+            # Nothing is lost: the chunks stay, unconfirmed, for the next attempt.
+            print(f"ravex ship: {left} chunk(s) of {args.storage} did not reach {args.endpoint}", file=sys.stderr)
+            return 1
+        print(f"{args.storage}: everything it holds is at {args.endpoint}")
+        return 0
 
 
 def _import(args) -> int:

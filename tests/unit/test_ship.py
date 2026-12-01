@@ -427,6 +427,92 @@ class TestUnreachable:
         # Nothing marked as sent, so the next attempt still has all of it.
         assert not shipped(storage)
 
+    def test_a_cluster_without_internet_ships_from_the_login_node(self, storage, backend):
+        # A Slurm cluster whose compute nodes have no network (GPU-541): the run
+        # cannot even resolve its endpoint, and `ravex ship` on the login node,
+        # over the shared store, sends it - while it trains, after it ends and
+        # after a resume, each point once and all of it as one run.
+        from ravex._cli import main
+
+        ship = ["ship", "--storage", str(storage), "--endpoint", backend.url, "--wait", "10"]
+        # .invalid never resolves (RFC 2606): what a node without DNS sees.
+        options = dict(
+            backend="torch_save",
+            checkpoint_every=10_000,
+            metrics_chunk_every=0,
+            system_metrics_every=0,
+            metrics_endpoint="http://ravex-test.invalid",
+        )
+
+        @ravex.train_loop(**options)
+        def first():
+            started = time.monotonic()
+            shipping = 0.0
+            model = torch.nn.Linear(4, 2)
+            optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+            ravex.track(model=model, optimizer=optimizer)
+            for step in range(8):
+                if step == 4:
+                    # Half the run on disk, then a ship from "the login node".
+                    shipping = time.monotonic()
+                    time.sleep(1.5)
+                    assert main(ship) == 0
+                    assert backend.batches, "the mid-run ship sent nothing"
+                    shipping = time.monotonic() - shipping
+                ravex.batch_boundary()
+                loss = model(torch.randn(2, 4)).sum()
+                loss.backward()
+                optimizer.step()
+                optimizer.zero_grad()
+                ravex.log_metrics({"train/loss": loss})
+            # The training alone: the ship stands in for the login node.
+            return time.monotonic() - started - shipping
+
+        # The loop does not feel an endpoint it cannot reach.
+        assert first() < 5.0
+        assert main(ship) == 0
+        run_id = ravex.runs.describe(str(storage))["run_id"]
+        assert backend.points(run_id, "train/loss") == list(range(1, 9))
+
+        @ravex.train_loop(**options)
+        def second():
+            tiny(3)
+
+        second()
+        assert main(ship) == 0
+        assert backend.points(run_id, "train/loss") == list(range(1, 12))
+        assert list(backend.runs) == [run_id]
+        assert backend.runs[run_id]["status"]["state"] == "finished"
+        assert shipped(storage) == written(storage)
+
+    def test_two_ships_on_one_store_do_not_both_send(self, storage, backend, capsys):
+        # A cron on the login node that fires again before the last ship ended
+        # (GPU-541): the second one leaves the store to the first.
+        from ravex._cli import main
+        from ravex._ship import lock_store
+
+        backend.down = True
+
+        @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, metrics_endpoint=backend.url)
+        def train():
+            tiny(2)
+
+        train()
+        backend.down = False
+        ship = ["ship", "--storage", str(storage), "--endpoint", backend.url, "--wait", "10"]
+        held = lock_store(str(storage))
+        assert held is not None
+        try:
+            assert main(ship) == 1
+            assert "another ravex ship" in capsys.readouterr().err
+            assert backend.runs == {} and backend.batches == []
+        finally:
+            held.close()
+        # Gone with the one that held it, not left behind.
+        assert main(ship) == 0
+        run_id = ravex.runs.describe(str(storage))["run_id"]
+        assert backend.points(run_id, "train/loss") == [1, 2]
+
     def test_ravex_ship_refuses_a_directory_that_is_not_a_store(self, tmp_path, backend):
         from ravex._cli import main
 

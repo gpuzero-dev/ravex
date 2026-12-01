@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Two `ravex ship` on one store no longer both send it (GPU-541).** A cron
+  on a cluster's login node that fires again before the last ship ended sent
+  the whole backlog twice and appended to the same ledgers from two machines.
+  `ship` now holds a lock on the store (`.ship.lock`, released with the
+  process); the second one says so and exits 1, which a caller that retries
+  until everything arrived already treats as "again later". A training run
+  does not take the lock, so the login node can ship a run while it trains.
+
 ## 0.22.0 — 2026-11-30
 
 ### Added
