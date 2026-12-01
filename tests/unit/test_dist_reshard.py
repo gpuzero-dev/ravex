@@ -147,25 +147,10 @@ class TestPlacements:
         encoded = encode_placement(Partial())
         assert encoded["kind"] == "partial"
 
-    @pytest.mark.parametrize(
-        "text,expected",
-        [
-            # What `str(placement)` gives on torch 2.12 — which is what the
-            # checkpoints written before this feature actually contain.
-            ("S(0)", {"kind": "shard", "dim": 0}),
-            ("S(3)", {"kind": "shard", "dim": 3}),
-            ("R", {"kind": "replicate"}),
-            # And what `repr` gives, which is what a reader would guess.
-            ("Shard(dim=1)", {"kind": "shard", "dim": 1}),
-            ("Replicate()", {"kind": "replicate"}),
-        ],
-    )
-    def test_checkpoints_written_before_this_are_still_readable(self, text, expected):
-        assert decode_placements([text]) == [expected]
-
-    def test_legacy_partial_survives_as_partial(self):
-        assert decode_placements(["P(sum)"])[0]["kind"] == "partial"
-        assert decode_placements(["Partial(avg)"])[0]["kind"] == "partial"
+    @pytest.mark.parametrize("text", ["S(0)", "R", "Shard(dim=1)", "P(sum)"])
+    def test_a_torch_repr_from_before_placements_were_data_is_unknown(self, text):
+        # No backward compatibility (2026-11-11): shard_dim refuses it by name.
+        assert decode_placements([text]) == [{"kind": "unknown", "repr": text}]
 
     def test_an_unrecognised_string_is_carried_not_guessed(self):
         decoded = decode_placements(["Whatever(4)"])

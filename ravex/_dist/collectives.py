@@ -649,11 +649,10 @@ def _encode_shards(value: Any) -> Any:
     error from inside ``set_state_dict`` — and, since :mod:`ravex._dist.reshard`,
     so it can do something about it.
 
-    The placements are stored as data rather than as ``str(placement)``. The
-    old form is still read (see :func:`ravex._dist.reshard.decode_placements`); it
-    is not still written, because the reshard planner has to ask which
-    dimension a tensor was split along and parsing torch's ``repr`` for the
-    answer is a dependency on a string nobody promised to keep.
+    The placements are stored as data rather than as ``str(placement)``,
+    because the reshard planner has to ask which dimension a tensor was split
+    along and parsing torch's ``repr`` for the answer is a dependency on a
+    string nobody promised to keep.
     """
     DTensor = _dtensor_class()
     if DTensor is not None and isinstance(value, DTensor):

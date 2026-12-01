@@ -42,7 +42,6 @@ a plan is integers, computed once.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 
@@ -50,19 +49,6 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 #: ``shard``, ``replicate``, ``partial`` or ``unknown``, and ``dim`` is present
 #: exactly when ``kind`` is ``shard``.
 Placement = Dict[str, Any]
-
-# How torch writes a placement, for checkpoints from before placements were
-# stored as data. Two forms each, and *both* are needed: what the old
-# `_encode_shards` wrote was `str(placement)`, which on torch 2.12 is the short
-# form — `S(0)`, `R`, `P(sum)` — while the long form is what `repr` gives and
-# what anyone reading this file would expect to have been written. Accepting
-# only the one that looks canonical would have read every existing per-rank
-# checkpoint as "unknown placement" and refused to reshard it.
-_LEGACY_SHARD = re.compile(r"^\s*(?:_?Shard\s*\(\s*(?:dim\s*=\s*)?|S\s*\(\s*)(\d+)\s*\)\s*$")
-_LEGACY_REPLICATE = re.compile(r"^\s*(?:_?Replicate\s*\(\s*\)|R)\s*$")
-_LEGACY_PARTIAL = re.compile(
-    r"^\s*(?:_?Partial|P)\s*\(\s*(?:reduce_op\s*=\s*)?['\"]?(\w*)"
-)
 
 
 def encode_placement(placement: Any) -> Placement:
@@ -114,17 +100,13 @@ def _asks_yes(placement: Any, question: str) -> bool:
 
 
 def decode_placements(saved: Any) -> List[Placement]:
-    """The placement list of a saved shard, whichever way it was written.
+    """The placement list of a saved shard, as :func:`encode_placement` wrote it.
 
-    Two shapes reach this. Checkpoints written from here on hold the dicts
-    :func:`encode_placement` produces. Checkpoints written before that hold
-    torch's ``repr`` strings, and they are still resumable — a stored
-    checkpoint is not a thing you get to reformat after the fact, and the
-    strings are parseable well enough to recover the one field that matters.
-
-    Anything unrecognisable comes back as ``unknown`` rather than raising. The
-    caller that cares — :func:`shard_dim` — refuses on it with a message that
-    can name the tensor; raising here would only be able to name the string.
+    Anything else - torch's ``repr`` strings, which checkpoints held before
+    placements were data, included: no backward compatibility since
+    2026-11-11 - comes back as ``unknown`` rather than raising. The caller that
+    cares - :func:`shard_dim` - refuses on it with a message that can name the
+    tensor; raising here would only be able to name the string.
     """
     if not isinstance(saved, (list, tuple)):
         return []
@@ -146,21 +128,8 @@ def decode_placements(saved: Any) -> List[Placement]:
             decoded.append({"kind": "unknown", "repr": repr(entry)})
             continue
 
-        decoded.append(_decode_legacy_placement(str(entry)))
+        decoded.append({"kind": "unknown", "repr": str(entry)})
     return decoded
-
-
-def _decode_legacy_placement(text: str) -> Placement:
-    """Parse one ``repr`` from a checkpoint written before this was data."""
-    match = _LEGACY_SHARD.match(text)
-    if match is not None:
-        return {"kind": "shard", "dim": int(match.group(1))}
-    if _LEGACY_REPLICATE.match(text) is not None:
-        return {"kind": "replicate"}
-    match = _LEGACY_PARTIAL.match(text)
-    if match is not None:
-        return {"kind": "partial", "op": match.group(1) or "sum"}
-    return {"kind": "unknown", "repr": text}
 
 
 def shard_dim(placements: Sequence[Placement], where: str = "a tensor") -> Optional[int]:
