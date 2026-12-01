@@ -261,7 +261,11 @@ _PREFIX = "ravex"
 #: so the latest step is the last one saved (GPU-530). 0.4.3 is the first
 #: whose restore builds plain data only: with an older one, whoever can
 #: write to the store can run code in the process that resumes (GPU-538).
-MOONCLIP_FLOOR = (0, 4, 3)
+#: 0.4.5 writes stores in format 4 - a journal beside the manifest, a
+#: checksum on every file of it - which an older one fails to open: a node
+#: whose cached environment still had 0.4.4 could not resume a run that a
+#: node with 0.4.5 had saved (GPU-566).
+MOONCLIP_FLOOR = (0, 4, 5)
 
 
 class RemoteNeedsMoonclip(RuntimeError):

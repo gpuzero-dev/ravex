@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Ravex needs Moonclip 0.4.5 (GPU-566).** Moonclip 0.4.5 writes stores in
+  a new format - a journal beside the manifest, which keeps a save from
+  slowing as the store grows, and a checksum on every file of it - and an
+  older Moonclip fails to open such a store. A node whose cached environment
+  still had 0.4.4 could not resume a run a node with 0.4.5 had saved; it now
+  refuses to start, saying which version it needs (`MoonclipTooOld`), as for
+  every earlier floor.
+
 ## 0.22.1 — 2026-12-01
 
 ### Fixed
