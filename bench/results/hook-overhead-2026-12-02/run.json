@@ -1,0 +1,49 @@
+{
+  "machine": "nt win32",
+  "steps": 500,
+  "per_step": [
+    {
+      "arm": "plain torch",
+      "us_per_step": 576.3499939348549,
+      "delta_us": 0.0
+    },
+    {
+      "arm": "ravex, metrics off",
+      "us_per_step": 612.4000065028667,
+      "delta_us": 36.05001256801188
+    },
+    {
+      "arm": "ravex, metrics on",
+      "us_per_step": 623.999978415668,
+      "delta_us": 47.649984480813146
+    },
+    {
+      "arm": "on_step alone, off",
+      "us_per_step": 16.10000617802143,
+      "delta_us": 16.10000617802143
+    },
+    {
+      "arm": "on_step alone, on",
+      "us_per_step": 19.599974621087313,
+      "delta_us": 19.599974621087313
+    }
+  ],
+  "import": {
+    "import torch": 1.8057675000163727,
+    "import ravex": 0.06332630000542849
+  },
+  "prepare_ns": {
+    "torch.tensor(1.0)": 1670.900033786893,
+    "python float": 265.5000425875187
+  },
+  "digest": {
+    "parameters": 5000000,
+    "ms_per_call": 2847.330920002423,
+    "mb_per_s": 898.9380187666496
+  },
+  "sampler": {
+    "plain_us": 5275.500006973743,
+    "tracked_us": 5306.500010192394,
+    "us_per_batch_added": 0.10333334406216939
+  }
+}
