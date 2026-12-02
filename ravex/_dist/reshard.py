@@ -116,12 +116,14 @@ def decode_placements(saved: Any) -> List[Placement]:
         if isinstance(entry, dict):
             kind = entry.get("kind")
             if kind == "shard":
-                try:
-                    decoded.append({"kind": "shard", "dim": int(entry["dim"])})
-                    continue
-                except (KeyError, TypeError, ValueError):
+                # An int and nothing else: `encode_placement` writes no other,
+                # and `int()` turned 2.5, "1" and True into a dimension to
+                # reshard along (GPU-568).
+                if type(entry.get("dim")) is int:
+                    decoded.append({"kind": "shard", "dim": entry["dim"]})
+                else:
                     decoded.append({"kind": "unknown", "repr": repr(entry)})
-                    continue
+                continue
             if kind in ("replicate", "partial", "unknown"):
                 decoded.append(dict(entry))
                 continue
