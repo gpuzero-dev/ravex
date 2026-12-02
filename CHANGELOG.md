@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.22.3 — 2026-12-02
+
+### Changed
+
+- **Two costs paid on the training thread went (GPU-568), measured with
+  `bench/hook_overhead.py`.** A CPU scalar metric is read when it is logged
+  instead of cloned and read later by the writer, and `goodput.json` is
+  written at most once a second rather than at every `metrics_every`, which on
+  NTFS was half a millisecond: a run with the default metrics went from about
+  340-440 µs a step to 280 on a tiny CPU model. NumPy's random state is still
+  read at every step without a dataloader: leaving it for the checkpoint
+  saved 33 µs, and resumed a loop that draws with `np.random` one draw late.
+### Fixed
+
+- **A resume that landed exactly on an epoch boundary replayed that epoch
+  (GPU-568).** `TrackedSampler.restore` installed the epoch offset only when
+  the sampler's epoch was above zero, so the one resume that lands on a
+  boundary - the offset the next epoch needs - was the one that did not get
+  it, and the run trained the same epoch again. Found by a property over every
+  batch position of a resumed run; the property is
+  `test_a_resume_after_any_batch_reads_exactly_the_rest_of_the_uninterrupted_run`.
+- **A joiner could enter a round without the acknowledgement of a member that
+  was still serving (GPU-568).** `join` asked `still_serving` one boundary too
+  early under the fresh one-round margin, so a member whose SERVED mark
+  predated the candidate was read as gone, and its vote was never waited for.
+  Acknowledgements are now waited for on every member, bounded by `patience`,
+  and only members judged live afterwards keep a joiner out. Found by
+  `test_every_join_history_keeps_the_membership_invariants`.
+- **Two zero-length tensors on the wire raised `ValueError` (GPU-568).**
+  `torch.frombuffer` refuses a zero-length buffer, so a rank replicating an
+  empty tensor - an empty shard, a buffer of no elements - failed the round
+  with "both buffer length (0) and count (-1) must not be 0". A zero-length
+  block now travels and loads as the empty tensor it is.
+- **`state_digest` raised on a strided one-element tensor, and on an empty one
+  (GPU-568).** `view(torch.uint8)` refuses a tensor whose last stride is not
+  1, and torch reports every one-element tensor as contiguous whatever its
+  stride; a model with a single-element view among its parameters could not be
+  digested, so a joining node compared nothing. Empty tensors are skipped and a
+  strided last dimension is copied into a fresh row first.
+
 ## 0.22.2 — 2026-12-01
 
 ### Changed
