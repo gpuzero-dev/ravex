@@ -883,6 +883,9 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
     # The round the run was at when `announced_at` was chosen: a member whose
     # mark is older has stopped passing boundaries (GPU-406).
     announced_from = 0
+    #: The margin `announced_at` was chosen with: two rounds, or one when the
+    #: round was seen as it moved (GPU-213). `still_serving` reads it back.
+    announced_margin = JOIN_MARGIN
     looked_for_members = 0.0
     # The run's pace, as this candidate sees it: when its round last moved,
     # to which round, and how long a round took (GPU-234).
@@ -954,7 +957,8 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
         # and a round is long enough to cover the store round trips; two
         # otherwise, whenever it saw it (GPU-213).
         quick = fresh and round_seconds is not None and round_seconds >= FRESH_ROUND_SECONDS
-        floor = observed + (JOIN_MARGIN_FRESH if quick else JOIN_MARGIN)
+        announced_margin = JOIN_MARGIN_FRESH if quick else JOIN_MARGIN
+        floor = observed + announced_margin
         if announced_at is None or announced_at < observed:
             # Either the first go, or the round announced has been passed
             # while this node was still getting ready - which is a join that
@@ -979,9 +983,25 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
         # of a run that had lost a starting node (GPU-406). Read here and
         # not once at the start: a node that got in meanwhile is one of
         # them (GPU-408).
+        #
+        # A fresh-margin join is one boundary, not two (GPU-213), and a mark
+        # is written by a boundary: at the admit round's own boundary a
+        # member that is alive has not written it yet, and its last mark can
+        # be from before this candidate appeared. Judging by the round
+        # announced from alone read that member as dead and entered without
+        # its acknowledgement - the one thing ACK_KEY exists to prevent
+        # (GPU-568). So the mark is looked for from as many boundaries
+        # before the announcement as this join is short of the two-boundary
+        # margin, and the acknowledgements are waited for on every member,
+        # not only on the ones already judged alive: a member that is on its
+        # way to this boundary is not the same thing as one that stopped
+        # passing them. Only a member judged alive still blocks the entry
+        # afterwards, so one that really died costs one refused round, which
+        # is the protocol's ordinary price for a blip.
         members = run_members(store, base_world, rank, window)
-        live = still_serving(store, members, announced_from)
-        missing = acknowledged(store, rank, live)
+        marked_from = max(0, announced_from - (JOIN_MARGIN - announced_margin))
+        live = still_serving(store, members, marked_from)
+        missing = acknowledged(store, rank, members)
         if missing:
             # The first member to pass the boundary wrote the round; the
             # others pass it within moments and acknowledge as they do. With
@@ -992,7 +1012,13 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
             until = min(deadline, time.monotonic() + max(patience, 2 * poll))
             while missing and time.monotonic() < until:
                 time.sleep(poll)
-                missing = acknowledged(store, rank, live)
+                members = run_members(store, base_world, rank, window)
+                live = still_serving(store, members, marked_from)
+                missing = acknowledged(store, rank, members)
+            # A member the marks do not vouch for either way - dead, or the
+            # store never wrote its mark - is not waited for. One the marks
+            # call alive is.
+            missing = [member for member in missing if member in live]
         if missing:
             logger.warning(
                 "Round %d arrived and rank(s) %s never acknowledged this "
@@ -1227,11 +1253,19 @@ def state_digest(loop) -> str:
                 digest.update(zeros[: min(left, len(zeros))])
                 left -= min(left, len(zeros))
             continue
-        value = torch.as_tensor(value).detach().contiguous()
+        value = torch.as_tensor(value).detach()
         digest.update(str(value.dtype).encode("utf-8"))
         digest.update(repr(tuple(value.shape)).encode("utf-8"))
-        flat = value.cpu().reshape(-1).view(torch.uint8)
-        if flat.numel():
+        if value.numel():
+            # A tensor of one element counts as contiguous whatever its stride
+            # (torch's check looks at numel), so neither `.contiguous()` nor
+            # `.clone()` normalises it, and an empty one keeps the stride it
+            # was sliced to. Both make `.view(uint8)` raise, and one of them
+            # now and then holds a parameter of one scalar (GPU-568).
+            row = value.cpu().reshape(-1)
+            if row.stride(-1) != 1:
+                row = torch.empty(row.numel(), dtype=row.dtype).copy_(row)
+            flat = row.view(torch.uint8)
             # The bytes where they lie, with no copy and no NumPy: the
             # free-threaded build has none, and `.numpy()` raised there.
             digest.update((ctypes.c_char * flat.numel()).from_address(flat.data_ptr()))
