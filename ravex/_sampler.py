@@ -289,9 +289,20 @@ class TrackedSampler:
             epoch = int(state["sampler_epoch"])
             try:
                 inner.set_epoch(epoch)  # before the shift is installed
-                if epoch > 0:
-                    self._original_set_epoch = _install_epoch_offset(inner, self)
-                    self.epoch_offset = epoch
+                # Even at zero: a resume that lands exactly on an epoch
+                # boundary skips the whole pass, `advance_epoch` moves the
+                # sampler on by one, and from the next turn of the user's
+                # loop the shift is what keeps that move from being undone by
+                # `set_epoch(1)` naming the epoch just replayed. Installing it
+                # only above zero replayed that epoch for good (GPU-568).
+                # `_original_set_epoch` stays the unshifted one: a restore on
+                # a sampler already shifted must not make `advance_epoch`
+                # apply the shift twice.
+                already_shifted = bool(getattr(inner.set_epoch, "_ravex_shifted", False))
+                installed = _install_epoch_offset(inner, self)
+                if not already_shifted:
+                    self._original_set_epoch = installed
+                self.epoch_offset = epoch
             except Exception as exc:  # pragma: no cover - defensive
                 logger.warning("set_epoch failed during restore: %s", exc)
 
