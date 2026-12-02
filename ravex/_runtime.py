@@ -375,6 +375,11 @@ class RavexRuntime:
         from ravex._goodput import Goodput
 
         self._goodput = Goodput()
+        #: When `goodput.json` was last written. At most once a second: it
+        #: only bounds the tail a crash throws away, and on NTFS a write
+        #: costs ~0.5 ms, which every `metrics_every` steps was a quarter of
+        #: a small model's step (GPU-568).
+        self._goodput_written = float("-inf")
         #: The check against the benchmarks' n-grams (GPU-437): None until
         #: the first training forward reads the index, False with none.
         self._contamination: Any = None
@@ -843,7 +848,10 @@ class RavexRuntime:
         self._iteration_armed = True
         if self.config.track_rng and not self.registry.dataloaders:
             # The checkpoint of this step is taken at that forward, after the
-            # next batch is drawn: it takes the RNG from here (GPU-367).
+            # next batch is drawn: it takes the RNG from here (GPU-367). A
+            # stop is taken there too - the exception is raised after the
+            # draw - so this capture is the only record of the step's own
+            # state either way.
             self.registry.keep_rng_at_step()
         if self._metrics is not None:
             self._log_step_metrics(optimizer)
@@ -1550,7 +1558,8 @@ class RavexRuntime:
         gpus = int(os.environ.get("LOCAL_WORLD_SIZE", "1") or 1)
         for name, value in self._goodput.metrics(gpus).items():
             values[name] = prepare(name, value)
-        if is_main_process():
+        if now - self._goodput_written >= 1.0 and is_main_process():
+            self._goodput_written = now
             try:
                 self._goodput.write(self.config.storage.path, step)
             except OSError as exc:

@@ -124,6 +124,11 @@ def prepare(key: str, value: Any) -> Any:
         if numel == 0:
             raise ValueError("metric %r is an empty tensor; there is nothing to log" % key)
         if numel == 1:
+            if value.device.type == "cpu" and not value.is_complex():
+                # On the CPU there is no stream to wait for: reading it now is
+                # one call where clone-and-read-later was three dispatches here
+                # and an `.item()` racing the loop for the GIL (GPU-568).
+                return Scalar(float(value))
             # `clone`, not just `detach`: a running total updated in place
             # (`total += loss`) would otherwise be read by the writer after the
             # next update, and log a value from a step that had not happened.
