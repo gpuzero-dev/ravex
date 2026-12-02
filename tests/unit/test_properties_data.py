@@ -721,10 +721,6 @@ def test_anything_a_checkpoint_holds_decodes_without_raising_and_shard_dim_only_
         assert answer is None or type(answer) is int, (seed, saved, answer)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "GPU-568 counterexample: decode_placements([{'kind': 'shard', 'dim': 2.5}]) is "
-    "[{'kind': 'shard', 'dim': 2}] - int() truncates a dim encode_placement never writes "
-    "(also 'dim': '1' and 'dim': True decode as shard dim 1) instead of unknown"))
 def test_a_shard_whose_dim_encode_never_writes_decodes_to_unknown():
     """``encode_placement`` writes a shard's dim as an int. A dim that is not
     one - a float, a string, a bool - did not come from it, and the planner
@@ -1050,10 +1046,6 @@ def test_a_config_file_with_unusable_values_loads_and_names_each_one(clean_env):
         assert {k: v for k, v in vars(config).items() if k != "problems"} == fields_before, case
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "GPU-568 counterexamples: a ravex.yaml with `checkpoint_every: .inf` raises OverflowError "
-    "from _as_int at load (also max_steps, resume_step), and `outer_round_seconds: x` or "
-    "`outer_min_nodes: x` raise TypeError from _normalize's comparisons - a config file stops the run"))
 def test_no_value_in_a_config_file_stops_the_run(clean_env):
     """A config file must never stop a training run: an unusable value is
     replaced and recorded, which is what ``_coerce`` exists for. Over every
@@ -1074,10 +1066,6 @@ def test_no_value_in_a_config_file_stops_the_run(clean_env):
             raise AssertionError((mapping, exc)) from exc
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "GPU-568 counterexample: ravex.yaml with `checkpoint_evry: 5` (a typo of a top-level "
-    "option) leaves problems == [] - _apply_mapping drops unknown top-level keys silently, "
-    "while unknown storage keys and the decorator's unknown options are named"))
 def test_an_unknown_top_level_key_in_a_config_file_is_recorded(clean_env):
     for seed in range(cases(50)):
         rng = random.Random(seed)
@@ -1119,10 +1107,6 @@ def test_any_ravex_environment_loads_to_a_usable_config(clean_env, monkeypatch):
             assert valid_after_load(config, key), (seed, chosen, key, getattr(config, key))
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "GPU-568 counterexample: RAVEX_CHECKPOINT_EVERY=x loads with checkpoint_every=100 and "
-    "problems == [] - _apply_env parses with _as_int(value, current), which keeps the old value "
-    "without saying so; the same for every numeric and boolean RAVEX_* variable"))
 def test_an_unusable_ravex_variable_is_named_in_problems(clean_env, monkeypatch):
     for seed in range(cases(50)):
         rng = random.Random(seed)

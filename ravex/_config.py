@@ -42,7 +42,9 @@ def _as_bool(value: Any, default: bool = False) -> bool:
 def _as_int(value: Any, default: int) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: `checkpoint_every: .inf` in a ravex.yaml is a float
+        # int() refuses differently, and stopped the run at load (GPU-568).
         return default
 
 
@@ -939,12 +941,49 @@ class RavexConfig:
                 "storage", "source", "problems", "declared_save_dtype"
             ):
                 setattr(self, key, value)
+            else:
+                # Named, as an unknown storage key already is: a typo such as
+                # `checkpoint_evry` used to leave the default in force without
+                # a word (GPU-568).
+                self.problems.append("%s: unknown option; ignoring it" % key)
 
     def _apply_env(self) -> None:
         env = os.environ
+        #: The variable last read, so a value that does not parse is named in
+        #: `problems` - it used to keep the old value without saying so
+        #: (GPU-568). The parsers below shadow the module's for that.
+        reading = [""]
 
         def get(name: str) -> Optional[str]:
+            reading[0] = name
             return env.get(f"RAVEX_{name}")
+
+        def unusable(value: str, default: Any, what: str) -> Any:
+            self.problems.append(
+                "%s=%r from RAVEX_%s is not %s; keeping %r"
+                % (reading[0].lower(), value, reading[0], what, default)
+            )
+            return default
+
+        def _as_int(value: str, default: Any) -> Any:
+            try:
+                return int(value)
+            except (TypeError, ValueError, OverflowError):
+                return unusable(value, default, "a number")
+
+        def _as_float(value: str, default: Any) -> Any:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return unusable(value, default, "a number")
+
+        def _as_bool(value: str, default: Any) -> Any:
+            text = str(value).strip().lower()
+            if text in _TRUE:
+                return True
+            if text in _FALSE:
+                return False
+            return unusable(value, default, "true/false")
 
         if (value := get("ENABLED")) is not None:
             self.enabled = _as_bool(value, self.enabled)
@@ -1135,7 +1174,9 @@ class RavexConfig:
             # A word in a number's place, on purpose (GPU-231).
             self.outer_auto_steps = True
             self.outer_inner_steps = defaults.outer_inner_steps
-        numeric = (
+        # Every field declared `int`: `outer_min_nodes: x` was not on a list
+        # and reached `_normalize`'s comparisons as a string (GPU-568).
+        numeric = tuple(f.name for f in fields(self) if f.type == "int") + (
             "checkpoint_every",
             "full_every",
             "keep_last",
@@ -1179,7 +1220,7 @@ class RavexConfig:
             "training_metrics",
         )
 
-        for name in numeric:
+        for name in dict.fromkeys(numeric):
             value = getattr(self, name)
             coerced = _as_int(value, getattr(defaults, name))
             if coerced != value:
@@ -1187,6 +1228,15 @@ class RavexConfig:
                     f"{name}={value!r} is not a number; using {coerced}"
                 )
             setattr(self, name, coerced)
+
+        # The same for every field declared `float` (`outer_round_seconds: x`
+        # raised TypeError from `_normalize`, GPU-568).
+        for name in (f.name for f in fields(self) if f.type == "float"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                coerced = _as_float(value, getattr(defaults, name))
+                self.problems.append(f"{name}={value!r} is not a number; using {coerced}")
+                setattr(self, name, coerced)
 
         for name in boolean:
             value = getattr(self, name)
