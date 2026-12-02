@@ -311,6 +311,13 @@ def _wire_tensor(block: bytes):
 
     import torch
 
+    if not block:
+        # ``torch.frombuffer`` refuses a zero-length buffer ("both buffer
+        # length (0) and count (-1) must not be 0"), and an empty tensor is a
+        # state entry like any other: a run whose parameters include none
+        # would fail to replicate rather than send nothing. No memory to
+        # share, so no copy to skip either.
+        return torch.empty(0, dtype=torch.uint8)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         return torch.frombuffer(block, dtype=torch.uint8)
@@ -338,6 +345,10 @@ def _wire_buffer(size: int):
     import torch
 
     block = bytearray(size)
+    if not block:
+        # Nothing to receive and no memory to share: `torch.frombuffer`
+        # refuses a zero-length buffer. See `_wire_tensor` (GPU-568).
+        return torch.empty(0, dtype=torch.uint8), block
     return torch.frombuffer(block, dtype=torch.uint8), block
 
 
