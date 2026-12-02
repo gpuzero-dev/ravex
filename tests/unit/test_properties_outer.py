@@ -175,16 +175,6 @@ def test_an_unreadable_decision_is_never_applied():
             pytest.fail("seed %d: %r was read as a decision" % (seed, raw))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "GPU-568 finding: a decision that is JSON with the wrong types is "
-        "coerced, not refused. b'{\"by\": 1, \"set\": \"1\"}' is read as the "
-        "set [1] (a string iterated character by character), [1.7] as [1] and "
-        "{\"3\": 0} as [3]. Only decide_round itself writes the key, so this "
-        "needs a corrupted or foreign writer to matter."
-    ),
-)
 def test_a_decision_of_the_wrong_types_is_not_applied():
     store = FakeStore()
     store.set(ROUND_SET_KEY % (_job_digest(b"job"), 3), b'{"by": 1, "set": "1"}')

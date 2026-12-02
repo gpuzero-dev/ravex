@@ -271,7 +271,12 @@ def decide_round(store, scope, round_number: int, rank: int, collected,
     try:
         text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
         decided = json.loads(text)
-        return [int(r) for r in decided["set"]], int(decided["by"])
+        members, by = decided["set"], decided["by"]
+        # Ints in a list, as `decide_round` writes them, or refused: a string
+        # was iterated into ranks and 1.7 truncated to 1 (GPU-568).
+        if not isinstance(members, list) or not all(type(r) is int for r in members + [by]):
+            raise TypeError("set must be a list of ranks and by a rank")
+        return members, by
     except Exception as exc:
         raise RoundSplitError(
             "round %d's decision on the store is unreadable (%r)" % (round_number, raw)
