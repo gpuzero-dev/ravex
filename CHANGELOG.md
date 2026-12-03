@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.3 — 2026-12-02
+## 0.22.3 — 2026-12-03
 
 ### Changed
 
@@ -14,6 +14,14 @@
   saved 33 µs, and resumed a loop that draws with `np.random` one draw late.
 ### Fixed
 
+- **No value in `ravex.yaml` stops the run (GPU-568).** `.inf`, or text where
+  an int or a float field wants a number, is reported in `problems` instead of
+  raising, and so are an unknown key and an unreadable `RAVEX_*` variable,
+  which used to be dropped without a word.
+- **A shard dim that is not an int is unknown (GPU-568).** `int()` made a
+  dimension of 2.5, `"1"` and `True`; `shard_dim` now refuses them.
+- **A round decision with the wrong types is unreadable (GPU-568).** It is no
+  longer forced into a set and applied.
 - **A resume that landed exactly on an epoch boundary replayed that epoch
   (GPU-568).** `TrackedSampler.restore` installed the epoch offset only when
   the sampler's epoch was above zero, so the one resume that lands on a
