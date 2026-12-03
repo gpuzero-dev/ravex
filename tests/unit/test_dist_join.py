@@ -412,6 +412,42 @@ def test_a_join_gets_in_when_a_starting_node_has_died():
         members.join(5)
 
 
+def test_a_member_that_died_before_the_announcement_does_not_cost_a_refused_round(monkeypatch):
+    """Rank 0 marked the round before the one the joiner announced from and
+    died. With one round of margin its mark was counted as a sign of life, so
+    the joiner was refused - and a run slow to move after losing a node never
+    gave it a second announcement before its deadline (GPU-568)."""
+    monkeypatch.setattr(_membership, "FRESH_ROUND_SECONDS", 0.2)
+    store = FakeStore()
+    published = Published()
+    stop = threading.Event()
+    announced = []
+    real_announce = _membership.announce
+
+    def recording(store_, rank, admit_round):
+        seen = _membership.state_round(store_)
+        _membership.served(store_, 0, seen - 1)
+        announced.append((seen, admit_round))
+        real_announce(store_, rank, admit_round)
+
+    monkeypatch.setattr(_membership, "announce", recording)
+    members = threading.Thread(
+        target=_members_at_a_pace, args=(store, published, 0.4, stop),
+        kwargs=dict(ranks=[1]), daemon=True,
+    )
+    members.start()
+    try:
+        time.sleep(1.0)
+        assert _membership.join(
+            store, published, Joiner(), BASE_WORLD, BASE_WORLD, time.monotonic() + 10
+        )
+    finally:
+        stop.set()
+        members.join(5)
+    (seen, admit), = announced
+    assert admit == seen + 1, "the margin is not the fresh one: the test proves nothing"
+
+
 class Blinking:
     """One member's view of the store, which fails every call while ``down``
     is set: a network blip, not a death."""

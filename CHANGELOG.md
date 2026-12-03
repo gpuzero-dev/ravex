@@ -29,13 +29,12 @@
   it, and the run trained the same epoch again. Found by a property over every
   batch position of a resumed run; the property is
   `test_a_resume_after_any_batch_reads_exactly_the_rest_of_the_uninterrupted_run`.
-- **A joiner could enter a round without the acknowledgement of a member that
-  was still serving (GPU-568).** `join` asked `still_serving` one boundary too
-  early under the fresh one-round margin, so a member whose SERVED mark
-  predated the candidate was read as gone, and its vote was never waited for.
-  Acknowledgements are now waited for on every member, bounded by `patience`,
-  and only members judged live afterwards keep a joiner out. Found by
-  `test_every_join_history_keeps_the_membership_invariants`.
+- **A joiner gives a late member a moment before entering (GPU-568).** Under
+  the one-round margin a live member can reach the admit round's boundary
+  after the joiner, with a mark from before the announcement. Acknowledgements
+  are now waited for on every member, bounded by `ACK_WAIT_SHARE` of a round
+  and `ACK_WAIT_MAX`. Only a member that marked a round since the announcement
+  can keep the joiner out: a node that died just before it does not.
 - **Two zero-length tensors on the wire raised `ValueError` (GPU-568).**
   `torch.frombuffer` refuses a zero-length buffer, so a rank replicating an
   empty tensor - an empty shard, a buffer of no elements - failed the round

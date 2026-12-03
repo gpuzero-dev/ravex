@@ -128,22 +128,22 @@ ACK_KEY = "ravex/gpu121/ack/%d/%d"
 #: the run from one that has died without a word: a live member passes every
 #: boundary and rewrites it while a candidate wants in, a dead one stopped
 #: rewriting it the round it died. The joiner waits for the acknowledgement
-#: of every member whose mark is at least the round it announced *from*
-#: - two boundaries before the one it enters at - and for no other.
+#: of every member whose mark is at least the round it announced *from*, and
+#: is refused for no other. It gives every member a moment to acknowledge
+#: before it decides (GPU-568).
 #:
 #: A node that joined writes its first mark the moment it is in, for its
 #: admission round (GPU-408). That is also what says it is a member at all:
 #: an announced number with no mark is a candidate that never got in, and
 #: :func:`run_members` leaves it out.
 #:
-#: **Two boundaries, not one, so that a blip does not let the joiner go
+#: **From the round announced from, so that a blip does not let the joiner go
 #: ahead.** A member whose store calls fail at one boundary writes neither its
-#: acknowledgement nor its mark there. Counted from the boundary just before
-#: the admit round, that one failure read as death, and the joiner published
-#: without the live member's acknowledgement. Counted from the round
-#: announced from, a live member is left out only if it missed every boundary
-#: in between, and one that missed some is waited for: the joiner asks again
-#: for a later round, the protocol's ordinary price.
+#: acknowledgement nor its mark there. With a margin of two rounds the mark of
+#: the boundary before it still counts, and the joiner asks again for a later
+#: round, the protocol's ordinary price. With a margin of one (GPU-213) there
+#: is no boundary in between: a member that has not marked by the time the
+#: moment above is over is not refused over.
 #:
 #: **What it does not save is the member.** A member takes an announcement in
 #: time at any boundary up to the admit round's own; one whose store reads
@@ -163,9 +163,9 @@ ACK_KEY = "ravex/gpu121/ack/%d/%d"
 #: wrongly leaves out therefore costs, at worst, that member's own
 #: :class:`MembershipError` and a relaunch: a departure, which is safe.
 #:
-#: **What a dead member still costs.** One that died within those two
-#: boundaries counts as live. If it died before acknowledging, the joiner
-#: asks again for a later round, by which its mark is too old. If it had
+#: **What a dead member still costs.** One that died after marking the round
+#: announced from, or a later one, counts as live. If it died before
+#: acknowledging, the joiner asks again for a later round, by which its mark is too old. If it had
 #: acknowledged, the joiner goes ahead, and the dead member is a dial when
 #: the state is fetched: :func:`still_serving` lists the freshest marks first,
 #: so it is dialled after every member that marked the admit round itself.
@@ -883,9 +883,6 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
     # The round the run was at when `announced_at` was chosen: a member whose
     # mark is older has stopped passing boundaries (GPU-406).
     announced_from = 0
-    #: The margin `announced_at` was chosen with: two rounds, or one when the
-    #: round was seen as it moved (GPU-213). `still_serving` reads it back.
-    announced_margin = JOIN_MARGIN
     looked_for_members = 0.0
     # The run's pace, as this candidate sees it: when its round last moved,
     # to which round, and how long a round took (GPU-234).
@@ -957,8 +954,7 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
         # and a round is long enough to cover the store round trips; two
         # otherwise, whenever it saw it (GPU-213).
         quick = fresh and round_seconds is not None and round_seconds >= FRESH_ROUND_SECONDS
-        announced_margin = JOIN_MARGIN_FRESH if quick else JOIN_MARGIN
-        floor = observed + announced_margin
+        floor = observed + (JOIN_MARGIN_FRESH if quick else JOIN_MARGIN)
         if announced_at is None or announced_at < observed:
             # Either the first go, or the round announced has been passed
             # while this node was still getting ready - which is a join that
@@ -978,29 +974,21 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
             time.sleep(poll)
             continue
 
-        # Only the members still in the run: one that died without a word
-        # never acknowledges, and waiting for it kept every replacement out
-        # of a run that had lost a starting node (GPU-406). Read here and
-        # not once at the start: a node that got in meanwhile is one of
-        # them (GPU-408).
+        # Only a member still in the run can keep this node out: one that died
+        # without a word never acknowledges, and waiting for it kept every
+        # replacement out of a run that had lost a starting node (GPU-406).
+        # Read here and not once at the start: a node that got in meanwhile
+        # is one of them (GPU-408).
         #
-        # A fresh-margin join is one boundary, not two (GPU-213), and a mark
-        # is written by a boundary: at the admit round's own boundary a
-        # member that is alive has not written it yet, and its last mark can
-        # be from before this candidate appeared. Judging by the round
-        # announced from alone read that member as dead and entered without
-        # its acknowledgement - the one thing ACK_KEY exists to prevent
-        # (GPU-568). So the mark is looked for from as many boundaries
-        # before the announcement as this join is short of the two-boundary
-        # margin, and the acknowledgements are waited for on every member,
-        # not only on the ones already judged alive: a member that is on its
-        # way to this boundary is not the same thing as one that stopped
-        # passing them. Only a member judged alive still blocks the entry
-        # afterwards, so one that really died costs one refused round, which
-        # is the protocol's ordinary price for a blip.
+        # The wait is for every member, the verdict only for the ones that
+        # marked a round since the announcement. A live member can reach the
+        # admit round's boundary after this node, with a mark from before it,
+        # and is given a moment to acknowledge there (GPU-568). It is not
+        # refused over such a mark: a node that died just before the
+        # announcement has exactly that one, and a run slow to move after
+        # losing it gave the joiner no second announcement in time.
         members = run_members(store, base_world, rank, window)
-        marked_from = max(0, announced_from - (JOIN_MARGIN - announced_margin))
-        live = still_serving(store, members, marked_from)
+        live = still_serving(store, members, announced_from)
         missing = acknowledged(store, rank, members)
         if missing:
             # The first member to pass the boundary wrote the round; the
@@ -1013,11 +1001,8 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
             while missing and time.monotonic() < until:
                 time.sleep(poll)
                 members = run_members(store, base_world, rank, window)
-                live = still_serving(store, members, marked_from)
+                live = still_serving(store, members, announced_from)
                 missing = acknowledged(store, rank, members)
-            # A member the marks do not vouch for either way - dead, or the
-            # store never wrote its mark - is not waited for. One the marks
-            # call alive is.
             missing = [member for member in missing if member in live]
         if missing:
             logger.warning(
