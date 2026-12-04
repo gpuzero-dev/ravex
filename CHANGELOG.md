@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.4 — 2026-12-04
+
+### Changed
+
+- **Moonclip 0.4.7 or later (GPU-571).** Its pool takes at most four threads
+  unless `MOONCLIP_THREADS` says otherwise, where an older one took a thread
+  per core and, on a big node, the cores the training needed while a
+  checkpoint was written in the background.
+
 ## 0.22.3 — 2026-12-03
 
 ### Changed
