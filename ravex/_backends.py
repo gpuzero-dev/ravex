@@ -264,8 +264,11 @@ _PREFIX = "ravex"
 #: 0.4.5 writes stores in format 4 - a journal beside the manifest, a
 #: checksum on every file of it - which an older one fails to open: a node
 #: whose cached environment still had 0.4.4 could not resume a run that a
-#: node with 0.4.5 had saved (GPU-566).
-MOONCLIP_FLOOR = (0, 4, 5)
+#: node with 0.4.5 had saved (GPU-566). 0.4.7 caps its pool at four threads
+#: unless ``MOONCLIP_THREADS`` says otherwise: an older one took a thread per
+#: core, and on a big node the cores the training needed while a checkpoint
+#: was written in the background (GPU-571).
+MOONCLIP_FLOOR = (0, 4, 7)
 
 
 class RemoteNeedsMoonclip(RuntimeError):

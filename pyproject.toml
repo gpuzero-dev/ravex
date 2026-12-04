@@ -124,7 +124,10 @@ dependencies = ["PyYAML>=5.1"]
 #            0.4.5 since GPU-566: it writes stores in format 4, which an
 #            older one fails to open, so a node with an older Moonclip cached
 #            could not resume a run a newer one had saved.
-moonclip = ["moonclip>=0.4.5"]
+#            0.4.7 since GPU-571: an older one gave its pool a thread per
+#            core, which on a big node took the cores the training needs
+#            while a checkpoint was written in the background.
+moonclip = ["moonclip>=0.4.7"]
 dev = ["pytest>=7", "numpy"]
 
 [project.urls]
