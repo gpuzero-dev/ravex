@@ -20,7 +20,7 @@ import torch
 import ravex
 import ravex.runs
 from ravex._resume import ResumeStepMissing
-from ravex._runtime import _bucket_uri
+from ravex._runtime import _bucket_uri, _staging_root
 
 ENDPOINT = os.environ.get("RAVEX_TEST_S3_ENDPOINT")
 BUCKET = os.environ.get("RAVEX_TEST_S3_BUCKET", "ravex-test")
@@ -45,6 +45,20 @@ class TestTheAddress:
     def test_no_bucket_is_refused(self):
         with pytest.raises(ValueError):
             _bucket_uri("s3:///runs/harold-001")
+
+
+class TestWhereTheParentComesDown:
+    """GPU-577: on a node the training runs as a user that owns its store and
+    not the folder the stores are in, and the copy that was made beside the
+    store failed there with EACCES - an error the probe thread swallowed."""
+
+    def test_beside_the_store_when_that_folder_can_be_written(self, tmp_path):
+        assert _staging_root(str(tmp_path / "child")) == str(tmp_path)
+
+    def test_the_temporary_folder_when_it_cannot(self, tmp_path, monkeypatch):
+        writable = os.access
+        monkeypatch.setattr(os, "access", lambda path, mode: path != str(tmp_path) and writable(path, mode))
+        assert _staging_root(str(tmp_path / "child")) is None
 
 
 def train_to(total, lr=0.1, seen=None):

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A fork from a bucket no longer fails where the folder of the stores is
+  not the run's to write (GPU-577).** The parent came down beside the store
+  and failed with EACCES on a node that runs the training as a user of its
+  own; it now comes down in the temporary folder there.
+
 ## 0.22.5 — 2026-12-04
 
 ### Fixed

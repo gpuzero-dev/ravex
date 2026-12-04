@@ -74,6 +74,19 @@ def _duration(seconds: float) -> str:
 _ROUND_BOUNDARY_GRACE_STEPS = 2
 
 
+def _staging_root(store: str) -> Optional[str]:
+    """Where a fork's parent comes down from a bucket: beside this run's
+    store, on the disk the stores are on, when that folder can be written;
+    otherwise the process's temporary folder (``None`` to ``mkdtemp``).
+
+    A node can run the training as a user that owns its store and not the
+    folder the stores are in: the copy beside the store failed there with
+    EACCES, and the fork with it (GPU-577).
+    """
+    root = os.path.dirname(os.path.abspath(store))
+    return root if root and os.access(root, os.W_OK | os.X_OK) else None
+
+
 def _bucket_uri(source: str) -> Optional[Tuple[str, str]]:
     """``(bucket, prefix)`` when ``source`` names a store in a bucket.
 
@@ -3413,10 +3426,7 @@ class RavexRuntime:
             # A parent in a bucket, written on another machine (GPU-159): a
             # copy of its store comes down beside this run's, is read like a
             # local one, and goes away once the step is in memory.
-            staging = tempfile.mkdtemp(
-                prefix=".fork-parent-",
-                dir=os.path.dirname(os.path.abspath(self.config.storage.path)) or None,
-            )
+            staging = tempfile.mkdtemp(prefix=".fork-parent-", dir=_staging_root(self.config.storage.path))
             try:
                 parent = self._open_remote_parent(source, bucket, staging)
             except BaseException:
