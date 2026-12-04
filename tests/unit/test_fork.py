@@ -311,6 +311,48 @@ class TestReadingALineage:
         assert ravex.metrics.read(str(child))["scalars"]["train/loss"]["step"] == [3, 4]
 
 
+    def test_a_step_asked_from_another_thread_leaves_the_fork_to_the_loop(self, tmp_path, monkeypatch):
+        # GPU-577: deepseek-1b's probe thread asks ravex.step() every 10 s. The
+        # first time it did so after the optimizer existed, the fork ran on
+        # that thread: the loop, seeing a restore under way, trained from step
+        # 0 beside it, and the restore's error ended in the probe's except.
+        import threading
+
+        from ravex._runtime import RavexRuntime
+
+        parent = tmp_path / "base"
+        parent_run(parent, monkeypatch)
+        monkeypatch.setenv("RAVEX_STORAGE_PATH", str(tmp_path / "child"))
+        forked_on = []
+        fork = RavexRuntime._fork
+
+        def recorded(runtime, defer_rng):
+            forked_on.append(threading.current_thread())
+            return fork(runtime, defer_rng)
+
+        monkeypatch.setattr(RavexRuntime, "_fork", recorded)
+        seen = {}
+
+        @ravex.train_loop(backend="torch_save", checkpoint_every=2, fork_from=str(parent), fork_step=4)
+        def train():
+            torch.manual_seed(0)
+            model = torch.nn.Linear(4, 2)
+            optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+            ravex.track(model=model, optimizer=optimizer)
+            probe = threading.Thread(target=ravex.step)
+            probe.start()
+            probe.join()
+            seen["start"] = ravex.step()
+            while ravex.step() < 6:
+                ravex.batch_boundary()
+                model(torch.randn(2, 4)).sum().backward()
+                optimizer.step()
+                optimizer.zero_grad()
+
+        train()
+        assert forked_on == [threading.main_thread()]
+        assert seen["start"] == 4
+
 class TestOuterLoopState:
     """GPU-212: a fork's outer loop starts from the state its parent saved
     for the step forked from, kept beside the parent's checkpoints."""

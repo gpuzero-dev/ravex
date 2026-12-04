@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A fork no longer starts from step 0 when another thread asks
+  `ravex.step()` first (GPU-577).** The resume ran on that thread, the loop
+  trained from 0 beside it, and its error was lost there. It now runs only
+  on the thread that opened the run; any other reads the count.
+
 ## 0.22.4 — 2026-12-04
 
 ### Changed

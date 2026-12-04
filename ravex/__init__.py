@@ -611,7 +611,9 @@ def step() -> int:
     In a resumed run, the step it resumed at from the moment the optimizer
     exists: asking is enough to have the resume happen, so a script that
     prints where it starts, or seeds its first batch from the step, sees the
-    resumed number and not 0 (GPU-275).
+    resumed number and not 0 (GPU-275). Only on the training's thread: from
+    another - a probe, a progress bar - it reads the count and leaves the
+    resume to the loop (GPU-577).
     """
     from ravex._runtime import get_runtime
 

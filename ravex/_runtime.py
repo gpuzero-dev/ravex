@@ -233,6 +233,11 @@ class RavexRuntime:
         self._checkpoint_due = False
         self._resume_attempted = False
         self._restoring = False
+        #: The thread that opened the runtime, the training's: the only one a
+        #: resume runs on. Another that asks `ravex.step()` (a probe, a
+        #: progress bar) reads the count and leaves the restore to the loop,
+        #: which would otherwise train from 0 beside it (GPU-577).
+        self._training_thread = threading.current_thread()
         self._last_saved_step: Optional[int] = None
         # For the cadence warning: when the previous handoff finished,
         # and whether the observation has already been made.
@@ -1172,6 +1177,8 @@ class RavexRuntime:
         a loop without a dataloader reaches before its first step (GPU-275).
         """
         if not self._enabled or self._resume_attempted or self._restoring:
+            return
+        if threading.current_thread() is not self._training_thread:
             return
         if not self.registry.optimizers:
             return
