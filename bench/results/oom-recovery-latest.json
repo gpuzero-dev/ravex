@@ -1,0 +1,164 @@
+{
+  "machine": "linux 2.15.0+cpu",
+  "threads": 4,
+  "equivalence": {
+    "split in 2": {
+      "max_abs": 9.94408548560255e-15,
+      "relative": 1.2347221418908553e-16
+    },
+    "split in 4": {
+      "max_abs": 1.1098760799299612e-14,
+      "relative": 1.260667017783944e-16
+    },
+    "activation checkpointing": {
+      "max_abs": 0.0,
+      "relative": 0.0
+    },
+    "checkpointing + split in 2": {
+      "max_abs": 9.94408548560255e-15,
+      "relative": 1.2347221418908553e-16
+    },
+    "user accumulates 2 with their own counter + split in 2": {
+      "max_abs": 0.005815934808440892,
+      "relative": 0.002745381252410537
+    },
+    "control: user's accumulation against the whole batch": {
+      "max_abs": 9.94408548560255e-15,
+      "relative": 1.2347221418908553e-16
+    },
+    "float32: split in 2 against the whole batch": {
+      "max_abs": 4.577799700200558e-06,
+      "relative": 6.708591371307193e-08
+    }
+  },
+  "breaking": {
+    "packed tokens, mean loss (pretraining)": {
+      "max_abs": 4.0592529337857286e-15,
+      "relative": 4.118486121798956e-17
+    },
+    "padding, mean over the real tokens": {
+      "max_abs": 0.0012835754888135195,
+      "relative": 0.0001400542492690673
+    },
+    "loss with reduction='sum'": {
+      "max_abs": 0.00012964749955735044,
+      "relative": 4.291450886179477e-06
+    },
+    "BatchNorm instead of LayerNorm": {
+      "max_abs": 0.001233585389162628,
+      "relative": 9.389426080875512e-05
+    },
+    "a batch size written into the loop": {
+      "max_abs": 0.002364303431519478,
+      "relative": 0.0005863647603264638
+    }
+  },
+  "memory": {
+    "parameters": 4208128,
+    "state_bytes": 67330048,
+    "arms": {
+      "whole batch": {
+        "activations_t128": 155500676,
+        "activations_t256": 311001220,
+        "total_t256": 378331268,
+        "of_whole_batch": 1.0
+      },
+      "split in 2": {
+        "activations_t128": 77758596,
+        "activations_t256": 155517060,
+        "total_t256": 222847108,
+        "of_whole_batch": 0.5890264084648694
+      },
+      "split in 4": {
+        "activations_t128": 38887556,
+        "activations_t256": 77774980,
+        "total_t256": 145105028,
+        "of_whole_batch": 0.3835396126973042
+      },
+      "activation checkpointing": {
+        "activations_t128": 39927936,
+        "activations_t256": 79855744,
+        "total_t256": 147185792,
+        "of_whole_batch": 0.38903945946122537
+      },
+      "checkpointing + split in 2": {
+        "activations_t128": 19972224,
+        "activations_t256": 39944320,
+        "total_t256": 107274368,
+        "of_whole_batch": 0.2835461329091097
+      }
+    }
+  },
+  "timing": {
+    "whole batch": {
+      "s_per_step": 0.2639047000000005,
+      "of_whole_batch": 1.0
+    },
+    "split in 2": {
+      "s_per_step": 0.23032228439999472,
+      "of_whole_batch": 0.8727479442389404
+    },
+    "split in 4": {
+      "s_per_step": 0.24095892700000832,
+      "of_whole_batch": 0.9130528065623987
+    },
+    "activation checkpointing": {
+      "s_per_step": 0.30654860579999194,
+      "of_whole_batch": 1.1615882771318258
+    },
+    "checkpointing + split in 2": {
+      "s_per_step": 0.3145850809999956,
+      "of_whole_batch": 1.192040463849242
+    }
+  },
+  "scenario": {
+    "budget_bytes": 388710570,
+    "policies": {
+      "no recovery (today)": {
+        "steps": 20,
+        "ooms": 1,
+        "rungs": [],
+        "finished": false
+      },
+      "split, then checkpointing": {
+        "steps": 40,
+        "ooms": 1,
+        "rungs": [
+          "split 2"
+        ],
+        "finished": true,
+        "redone_steps": 0,
+        "against_unlimited": {
+          "max_abs": 4.107825191113079e-15,
+          "relative": 4.6562865016322494e-17
+        }
+      },
+      "checkpointing, then split": {
+        "steps": 40,
+        "ooms": 1,
+        "rungs": [
+          "checkpointing"
+        ],
+        "finished": true,
+        "redone_steps": 0,
+        "against_unlimited": {
+          "max_abs": 0.0,
+          "relative": 0.0
+        }
+      },
+      "back to the save every 8 steps, half the batch, no accumulation": {
+        "steps": 40,
+        "ooms": 1,
+        "rungs": [
+          "half"
+        ],
+        "finished": true,
+        "redone_steps": 4,
+        "against_unlimited": {
+          "max_abs": 0.0034996392381594216,
+          "relative": 0.0017886837502026395
+        }
+      }
+    }
+  }
+}
