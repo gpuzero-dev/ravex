@@ -4097,6 +4097,11 @@ class RavexRuntime:
         a node whose disk had been replaced started from scratch while its data
         sat in the bucket — and took every other rank with it, since a resume
         is agreed at the oldest step everyone holds.
+
+        A failed download stops the run (GPU-618). "Nothing came" and "the
+        bucket could not be asked" are different answers: on the second, a
+        store started from scratch here would sync over the bucket's at its
+        first save, and the run's history with it.
         """
         if not self.config.storage.is_remote or self._backend is None:
             return
@@ -4106,8 +4111,11 @@ class RavexRuntime:
             if not self._backend.restore_from_remote():
                 return
         except Exception as exc:
-            logger.warning("Could not fetch this rank's store from the remote: %s", exc)
-            return
+            raise ResumeRefused(
+                "This rank has no store of its own and could not fetch it from the "
+                "bucket (%s). Stopping instead of starting from scratch, which would "
+                "write over the bucket's history at the first save" % exc
+            ) from exc
 
         logger.info(
             "This rank had no store of its own and fetched one back from remote "

@@ -12,6 +12,8 @@ one SIGKILLed mid-run, 2260 steps unrecoverable on three intact disks.
 
 import os
 
+import pytest
+
 from ravex._backends import replica_store_path, visible_replica_stores
 from ravex._config import RavexConfig
 from ravex._dist.replication import (
@@ -677,13 +679,13 @@ class TestFetchingBackFromTheBucket:
 
         assert not backend.asked
 
-    def test_a_backend_that_raises_does_not_take_the_run_down(
-        self, tmp_path, monkeypatch
-    ):
-        """Failing to fetch means starting from scratch, which is survivable.
+    def test_a_backend_that_raises_stops_the_run(self, tmp_path, monkeypatch):
+        """A bucket that could not be asked is not an empty bucket.
 
-        Crashing at startup because a download failed is not.
+        Starting from scratch here would sync a fresh store over the bucket's
+        at the first save (GPU-618).
         """
+        from ravex._resume import ResumeRefused
 
         class Backend:
             def has_checkpoint(self):
@@ -696,9 +698,8 @@ class TestFetchingBackFromTheBucket:
         config.storage.type = "s3"
         config.storage.bucket = "checkpoints"
 
-        text = self.capture(self.runtime(monkeypatch, config, Backend()))
-
-        assert "Could not fetch" in text
+        with pytest.raises(ResumeRefused, match="the bucket is having a day"):
+            self.capture(self.runtime(monkeypatch, config, Backend()))
 
 
 # --- a copy that came back on this machine's own disk ---------------

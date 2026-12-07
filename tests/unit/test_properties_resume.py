@@ -521,8 +521,9 @@ def test_the_checkpoints_offered_are_the_ones_the_bucket_holds(tmp_path):
 def test_an_empty_store_is_refilled_from_the_bucket_and_a_full_one_never(tmp_path):
     """0.0.4 (07c90de): a machine that came up without its store fetches it
     back from the bucket before anything asks what is on disk; a store that is
-    there is never overwritten by a download, and a failure costs nothing but
-    the fetch."""
+    there is never overwritten by a download. Since GPU-618 a bucket that
+    cannot be asked stops the run instead of starting it from scratch."""
+    from ravex._resume import ResumeRefused
     from ravex._runtime import RavexRuntime
 
     runtime = RavexRuntime(RavexConfig())
@@ -541,6 +542,10 @@ def test_an_empty_store_is_refilled_from_the_bucket_and_a_full_one_never(tmp_pat
         runtime._backend = SimpleNamespace(
             has_checkpoint=has_checkpoint, restore_from_remote=lambda: calls.append(1) or True
         )
+        if remote and fails:
+            with pytest.raises(ResumeRefused):
+                runtime._restore_from_remote_if_empty()
+            continue
         runtime._restore_from_remote_if_empty()
         assert bool(calls) == (remote and not has and not fails), (
             "seed %d: remote=%s has=%s listing fails=%s fetched=%s" % (seed, remote, has, fails, bool(calls))
