@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.9 — 2026-12-07
+
+### Changed
+
+- **Moonclip 0.5.0 or later (GPU-617).** From 0.4.11 a store's pins are
+  sealed, and an older Moonclip fails on them. The sync of 0.4.13 copies a
+  pack a piece at a time, where an older one held it whole in memory beside
+  the run, and uploads its parts to S3 in parallel. 0.5.0 releases the GIL
+  while it pins and finalizes a snapshot.
+
 ## 0.22.8 — 2026-12-07
 
 ### Changed
