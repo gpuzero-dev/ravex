@@ -243,7 +243,7 @@ class TestWhatAResumeAlreadyHolds:
         assert saved == []
 
 
-def test_a_bucket_without_moonclip_is_an_error_and_not_this_machines_disk(monkeypatch):
+def test_a_bucket_without_moonclip_is_an_error_and_not_this_machines_disk(monkeypatch, tmp_path):
     """torch.save writes this disk alone: on a node a provider takes back
     the checkpoints went with it (GPU-469)."""
     from ravex import _backends
@@ -254,6 +254,10 @@ def test_a_bucket_without_moonclip_is_an_error_and_not_this_machines_disk(monkey
     monkeypatch.setattr(_backends, "MoonclipBackend", broken)
     config = RavexConfig()
     config.backend = "moonclip"
+    # A directory of its own: the default `./checkpoints` holds other tests'
+    # stores in CI, and a Moonclip that will not open a store with something
+    # in it stops the run instead of falling back (GPU-618).
+    config.storage.path = str(tmp_path / "checkpoints")
     config.storage.type = "s3"
     config.storage.bucket = "runs"
     with pytest.raises(_backends.RemoteNeedsMoonclip, match="could not open it"):
