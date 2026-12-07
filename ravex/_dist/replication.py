@@ -98,6 +98,7 @@ import threading
 import time
 
 from ravex._dist import transport
+from ravex._dist.exchange import set_deadline
 
 logger = logging.getLogger("ravex")
 
@@ -111,6 +112,14 @@ logger = logging.getLogger("ravex")
 # the Rust to the Python and the Python back to the Rust.
 
 CHUNK = transport.CHUNK
+
+#: How long a ring socket may go without moving a byte before the round gives
+#: up on its neighbour (GPU-618). Not a bound on the round, which moves a whole
+#: store: on silence. A neighbour that lost power or its network sends no
+#: reset, and without this the training thread waited on it for good. Above
+#: Moonclip's forced merge (300 s), which a neighbour may still be in when this
+#: rank is already waiting for its manifest.
+RING_SILENCE = 600.0
 COMPLETE_MARKER = transport.COMPLETE_MARKER
 store_files = transport.store_files
 _encode_manifest = transport.encode_manifest
@@ -520,9 +529,10 @@ class RingLink:
                         )
                         # Blocking from here on, as since the transport was
                         # Rust (GPU-109): a round has no deadline once bytes
-                        # start moving, and a peer that dies shows up as a
-                        # reset rather than a timeout.
+                        # start moving. A silence has one, since a peer that
+                        # is gone without a reset never says so (GPU-618).
                         connection.settimeout(None)
+                        set_deadline(connection, RING_SILENCE)
                         accepted[peer] = connection
                     except OSError as exc:
                         logger.warning(
@@ -566,6 +576,7 @@ class RingLink:
                         "not pushing a store into it" % (address,)
                     )
                 outgoing.settimeout(None)
+                set_deadline(outgoing, RING_SILENCE)
 
             waiting.join(timeout=max(1.0, deadline - time.monotonic()))
             incoming = accepted.get(receive_from)

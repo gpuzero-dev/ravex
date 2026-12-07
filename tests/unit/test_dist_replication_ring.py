@@ -131,3 +131,45 @@ def test_each_life_of_the_job_is_its_own(monkeypatch):
     first = RingLink._incarnation(store, 0, deadline=float("inf"))
     assert RingLink._incarnation(store, 2, deadline=float("inf")) == first
     assert RingLink._incarnation(store, 0, deadline=float("inf")) != first
+
+
+@pytest.mark.parametrize("everyone_connected", [True, False])
+def test_the_road_is_the_ring_s_not_each_rank_s(monkeypatch, everyone_connected):
+    """GPU-618: a rank whose sockets did not open went to `dist.recv` while its
+    neighbour stayed on its socket, and waited the process group's timeout at
+    every interval. Now one rank short means every rank takes the collectives,
+    and the link this rank did open is closed."""
+    import types
+
+    import torch.distributed as dist
+
+    from ravex._config import RavexConfig
+    from ravex._runtime import RavexRuntime
+
+    class Link:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    link = Link()
+    monkeypatch.setattr(RingLink, "connect", classmethod(lambda cls, *a, **k: link))
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(
+        dist, "distributed_c10d", types.SimpleNamespace(_get_default_store=lambda: object())
+    )
+    monkeypatch.setattr(
+        "ravex._dist.collectives.all_ranks_agree", lambda ok: ok and everyone_connected
+    )
+    monkeypatch.setattr("ravex._runtime.get_rank", lambda: 0)
+    runtime = RavexRuntime.__new__(RavexRuntime)
+    runtime.config = RavexConfig()
+    runtime._ring_link = None
+
+    got = runtime._replication_link(1, 1)
+
+    if everyone_connected:
+        assert got is link and not link.closed
+    else:
+        assert got is None and link.closed
+        assert runtime._replication_link(1, 1) is None, "the answer is kept"

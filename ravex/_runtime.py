@@ -4338,6 +4338,19 @@ class RavexRuntime:
             return None
 
         link = RingLink.connect(get_rank(), send_to, receive_from, store)
+        # The road is the ring's, not each rank's (GPU-618): a rank that could
+        # not connect would wait in `dist.recv` for a neighbour still on its
+        # socket, for the process group's whole timeout, every interval.
+        from ravex._dist.collectives import all_ranks_agree
+
+        if not all_ranks_agree(link is not None):
+            if link is not None:
+                link.close()
+                logger.warning(
+                    "Replication: a rank of the ring could not open its sockets, so "
+                    "every rank uses the collectives for this run"
+                )
+            link = None
         self._ring_link = link if link is not None else False
         return link
 
@@ -4371,6 +4384,9 @@ class RavexRuntime:
         source = per_rank_store_path(self.config, get_rank())
         destination = replica_store_path(self.config, receive_from)
 
+        # Before anything this rank alone can fail at: building the link is
+        # agreed by every rank, and one that skipped it would hold the others.
+        link = self._replication_link(send_to, receive_from)
         ok = True
         try:
             # The copy has to stand on its own once it lands. See
@@ -4383,7 +4399,7 @@ class RavexRuntime:
                 send_to,
                 receive_from,
                 group=self._byte_group,
-                link=self._replication_link(send_to, receive_from),
+                link=link,
             )
         except Exception as exc:
             logger.warning("Replication at step %d failed here: %s", step, exc)
