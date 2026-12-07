@@ -7,6 +7,7 @@ left exactly as it was. Plus the two ways a fork can be asked for wrongly.
 """
 
 import os
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -397,3 +398,18 @@ class TestOuterLoopState:
         parent.mkdir()
         assert runtime._parent_outer_state(str(parent), 20, pin=True) == (None, None)
         assert not (parent / OUTER_STORE).exists(), "opening a store makes it"
+
+    def test_a_resume_that_cannot_read_its_state_marks_itself_unread(self, tmp_path, monkeypatch):
+        """GPU-618: the failure was a warning and the node went on from its
+        weights with no momentum, even as the seed round's source. It is
+        marked, so that the seed round never picks it while a node read its
+        own state."""
+        runtime = self.runtime(tmp_path)
+        runtime._resume_manager = SimpleNamespace(restored_outer=None, restored_outer_step=None, restored_step=20)
+
+        def unreadable():
+            raise OSError("the store's manifest is not there")
+
+        monkeypatch.setattr(runtime, "_outer_store_backend", unreadable)
+        runtime._load_resumed_outer(loop=None)
+        assert isinstance(runtime._outer_unread, OSError)

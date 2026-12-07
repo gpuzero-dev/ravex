@@ -229,6 +229,9 @@ class RavexRuntime:
         #: Where the outer loop's state is saved, once a round (GPU-212). See
         #: `_outer_store_backend`.
         self._outer_store = None
+        #: Why this node could not read the outer state its checkpoint goes
+        #: with, when it could not: it then takes the seed round's (GPU-618).
+        self._outer_unread: Optional[BaseException] = None
         self._resume_manager: Optional[ResumeManager] = None
         self._storage_announced = False
         #: Set by the probe: storage is local *and* each machine has its own.
@@ -1921,7 +1924,7 @@ class RavexRuntime:
         """
         from ravex._dist.agreement import rendezvous_store
         from ravex._dist.collectives import get_rank, get_world_size
-        from ravex._dist.exchange import SEED_ROUND, seed_source
+        from ravex._dist.exchange import SEED_ROUND, UNREAD, seed_source
         from ravex._dist.membership import adopt_run_state
         from functools import partial
 
@@ -2043,9 +2046,14 @@ class RavexRuntime:
             # Before saying how far it got: nobody asks for the seed until the
             # source is decided, and nobody decides before hearing every node.
             exchange.forget_state(SEED_ROUND)
+            # A node that could not read its state is never the source while
+            # one that did is (GPU-618): it is healed by the seed round, and
+            # only a run where none could read refuses.
             source = seed_source(
                 store, exchange.scope_base or exchange.scope, rank, world,
-                (int(loop.round_number), int(loop.model_steps)), deadline,
+                UNREAD if self._outer_unread is not None
+                else (int(loop.round_number), int(loop.model_steps)),
+                deadline,
             )
             if not adopt_run_state(loop, exchange, source, rank, deadline):
                 raise RuntimeError(
@@ -2165,7 +2173,11 @@ class RavexRuntime:
         its script's hyperparameters, keeps the ones it was started with -
         changing them is what those are for. With no state saved - a run from
         before this was saved, a parent that trained on one node - the loop
-        starts from the weights as it always did.
+        starts from the weights as it always did. State that is there and
+        cannot be read is not that: the node is marked (``_outer_unread``),
+        never chosen as the seed round's source while another node read its
+        own, and so takes that node's state; when no node could, the run
+        refuses (:func:`ravex._dist.exchange.seed_source`, GPU-618).
         """
         manager = self._resume_manager
         if manager is None:
@@ -2182,9 +2194,10 @@ class RavexRuntime:
                     store.restore_from_remote()
                 state, saved = self._outer_state_at(store, int(resumed))
             except Exception as exc:
+                self._outer_unread = exc
                 logger.warning(
-                    "Could not read the outer loop's saved state (%s: %s); the "
-                    "loop starts from this node's weights, with no momentum",
+                    "Could not read the outer loop's saved state (%s: %s); this "
+                    "node takes the state of the furthest node that read its own",
                     type(exc).__name__, exc,
                 )
                 return
@@ -2199,9 +2212,10 @@ class RavexRuntime:
         try:
             loop.load_state_dict(state)
         except Exception as exc:
+            self._outer_unread = exc
             logger.warning(
                 "The checkpoint's outer loop state could not be loaded (%s: %s); "
-                "the loop starts from this node's weights, with no momentum",
+                "this node takes the state of the furthest node that read its own",
                 type(exc).__name__, exc,
             )
             return

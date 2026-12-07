@@ -408,6 +408,35 @@ def test_the_run_starts_from_the_furthest_node_whoever_asks_first(no_waiting):
             assert set(sources.values()) == {furthest}, context
 
 
+def test_a_node_that_could_not_read_its_state_is_healed_or_the_run_refuses(no_waiting):
+    """GPU-618: a node whose saved outer state could not be read is never the
+    source while one that read its own (or had none) spoke, so the seed round
+    hands it that state; when every node is unread, every node refuses rather
+    than start from the weights without momentum."""
+    for seed in range(cases(200)):
+        rng = random.Random(seed)
+        world = rng.randint(1, 6)
+        progress = {
+            r: _exchange.UNREAD if rng.random() < 0.5 else (rng.randint(0, 3), rng.choice([0, 10]))
+            for r in range(world)
+        }
+        store = FakeStore()
+        digest = _job_digest(b"job")
+        for r in range(world):
+            store.set(_exchange.PROGRESS_KEY % (digest, r), json.dumps(list(progress[r])).encode("utf-8"))
+        order = list(range(world))
+        rng.shuffle(order)
+        context = "seed %d, progress %s, order %s" % (seed, progress, order)
+        if all(p == _exchange.UNREAD for p in progress.values()):
+            for r in order:
+                with pytest.raises(RuntimeError, match="could read"):
+                    seed_source(store, b"job", r, world, progress[r], time.monotonic())
+            continue
+        sources = {r: seed_source(store, b"job", r, world, progress[r], time.monotonic()) for r in order}
+        assert len(set(sources.values())) == 1, context
+        assert progress[next(iter(sources.values()))] != _exchange.UNREAD, context
+
+
 def test_a_rendezvous_that_is_gone_is_asked_once_and_never_guessed_past(no_waiting, monkeypatch):
     """GPU-229, over random waits: a store failing with a closed connection is
     called once, never again, and the node stops - saying the store stopped

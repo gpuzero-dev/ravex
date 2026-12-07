@@ -325,6 +325,11 @@ PROGRESS_KEY = "ravex/gpu212/progress/%s/%d"
 #: The node the run's starting state comes from, decided once: the job's digest.
 SEED_SOURCE_KEY = "ravex/gpu212/seed-source/%s"
 
+#: The progress a node says when it resumed and could not read its outer
+#: state (GPU-618): behind every node that did, even one with nothing saved,
+#: so it is chosen as the source only when no node could read its own.
+UNREAD = (-1, -1)
+
 
 def seed_source(store, scope, rank: int, world: int, progress: Tuple[int, int],
                 deadline: float) -> int:
@@ -368,6 +373,20 @@ def seed_source(store, scope, rank: int, world: int, progress: Tuple[int, int],
     raw = store.compare_set(key, "", json.dumps({"source": furthest, "by": int(rank)}))
     text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
     source = int(json.loads(text)["source"])
+    if source not in heard:
+        # Decided by a node that heard it when this one did not.
+        try:
+            heard[source] = tuple(json.loads(store.get(PROGRESS_KEY % (digest, source)).decode("utf-8")))
+        except Exception:
+            pass
+    if heard.get(source) == UNREAD:
+        # Every node, not only the source: the others would wait for a state
+        # that does not exist until their deadline, then fail without saying why.
+        raise RuntimeError(
+            "no node of the run could read the outer loop state its checkpoint "
+            "goes with. Starting from the weights would drop the momentum and "
+            "the round count; fix the store, or resume from an earlier step"
+        )
     if heard.get(source, (0, 0)) != (0, 0):
         logger.info(
             "The run starts from node %d's state, round %d and %d model step(s): "

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A node that cannot read its outer loop state is healed, or the run
+  stops (GPU-618).** The failure was a warning, and the node went on from its
+  weights with no momentum, even as the node the others take their state
+  from. It is now never chosen while a node that read its own spoke, so it
+  takes that node's state in the seed round; when no node could read its
+  own, every node stops with an error instead of starting without momentum.
+
 ## 0.22.11 — 2026-12-07
 
 0.22.10 was never published: its release was cancelled during an outage of
