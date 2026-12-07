@@ -1,9 +1,28 @@
 # Changelog
 
-## 0.22.10 — 2026-12-07
+## 0.22.11 — 2026-12-07
+
+0.22.10 was never published: its release was cancelled during an outage of
+GitHub Actions, and everything it held is here.
 
 ### Fixed
 
+- **Ranks agree where each one used to decide alone (GPU-618).**
+  - Several ranks resuming from the store rank 0 wrote for them resume at the
+    same step, or all start from scratch together. A read error on one rank
+    used to send it to an older step, or to step 0, beside the others.
+  - The replication ring picks sockets or collectives for every rank at
+    once. A rank whose sockets did not open used to wait in `dist.recv` for a
+    neighbour still on its socket, for the process group's timeout, at every
+    interval. The ring's sockets give up after 600 s without a byte, so a
+    neighbour gone without a reset no longer holds the training thread.
+  - A node that joins a run, or takes the starting state from another,
+    receives the outer optimizer's round count. Under `momentum_warmup` it
+    weighed the momentum buffer at 0 while the others used the ramp, and the
+    models parted from the round it entered.
+- **A gated rendezvous reuses one forwarder per server (GPU-618).** Each
+  `connect` used to leave a listening socket and a thread behind, once a
+  second during a failover.
 - **No silent fallbacks where a run's history is at stake (GPU-618).**
   - A machine that came up without its store and cannot read the bucket
     stops with `ResumeRefused`. It used to start from scratch, and its first
