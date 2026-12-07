@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.22.10 — 2026-12-07
+
+### Fixed
+
+- **No silent fallbacks where a run's history is at stake (GPU-618).**
+  - A machine that came up without its store and cannot read the bucket
+    stops with `ResumeRefused`. It used to start from scratch, and its first
+    save would sync a fresh store over the bucket's.
+  - A Moonclip that will not open a store with checkpoints in it stops the
+    run. Falling back to `torch.save` there trained again from step 0 beside
+    the run's history; the fallback stays for a store that is still empty.
+    An unknown `backend` name is reported and read as `moonclip`.
+  - `storage_is_shared` enters the gather even when this rank cannot write
+    its marker, so the other ranks no longer wait out the process group's
+    timeout at startup.
+  - Under `save_dtype`, a node that cannot read back its own round report
+    raises instead of averaging the uncast delta, which parted it from its
+    peers by a quantization error for the rest of the run. In a round the
+    node leaves and rejoins; at the seed the run does not start.
+
+### Removed
+
+- The branches for a Moonclip without `sync_prefix` or tensor hashes, dead
+  at the 0.5.0 floor. A snapshot without hashes is now an error, which the
+  audit log records and the checkpoint does not pay for.
+
 ## 0.22.9 — 2026-12-07
 
 ### Changed
