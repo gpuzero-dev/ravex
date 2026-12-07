@@ -824,9 +824,9 @@ class MoonclipBackend(CheckpointBackend):
         save while the snapshot still existed; asked of Moonclip directly only
         for the last step of a run, which nothing comes after.
 
-        ``None`` when the snapshot is gone and was never fingerprinted, or when
-        this Moonclip does not report tensor hashes — ``hash_raw`` arrives in
-        0.1.1 — which is said once rather than per checkpoint.
+        ``None`` when the snapshot is gone and was never fingerprinted. A
+        snapshot without tensor hashes raises: every Moonclip from the floor up
+        reports them, so one missing is a fault, not an old version (GPU-618).
         """
         known = (getattr(self, "fingerprints", None) or {}).get(step)
         if known is not None:
@@ -848,15 +848,9 @@ class MoonclipBackend(CheckpointBackend):
         tensors = self._manager.describe(snapshot["id"]).get("tensors", [])
         found = tensor_fingerprint(tensors)
         if found is None:
-            if tensors and not getattr(self, "_said_no_hashes", False):
-                self._said_no_hashes = True
-                logger.warning(
-                    "audit_log: Moonclip %s does not report tensor hashes, so "
-                    "checkpoint fingerprints are recorded as null. Moonclip "
-                    "0.1.1 and later report them",
-                    getattr(self._moonclip, "__version__", "?"),
-                )
-            return None, "unavailable"
+            raise RuntimeError(
+                "Moonclip described step %d without tensor hashes" % step
+            )
         return found, "sha256:tensor-xxh3"
 
 

@@ -1465,16 +1465,15 @@ class RavexRuntime:
             return None
         backend = self._backend
         manager = getattr(backend, "_manager", None)
-        sync_prefix = getattr(manager, "sync_prefix", None)
-        if sync_prefix is None:
+        if manager is None:
             logger.warning(
                 "Metrics stay in %s and do not reach the bucket: the %s cannot "
-                "upload them%s",
+                "upload them",
                 self.config.storage.path,
                 type(backend).__name__,
-                " (Moonclip older than sync_prefix)" if manager is not None else "",
             )
             return None
+        sync_prefix = manager.sync_prefix
         root = getattr(backend, "store_root", None)
         if root is None or os.path.abspath(root) != os.path.abspath(self.config.storage.path):
             # A per-rank store: the metrics directory is not inside the store

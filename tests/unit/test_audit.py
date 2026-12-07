@@ -216,22 +216,11 @@ class TestMoonclipBackendFingerprint:
         backend = self.backend([{"step": 6, "id": "b"}], {"b": [described("w", "22")]})
         assert backend.fingerprint(3) == (None, "unavailable")
 
-    def test_an_older_moonclip_is_unavailable_and_said_once(self, caplog, monkeypatch):
-        import logging
-
-        logger = logging.getLogger("ravex")
-        monkeypatch.setattr(logger, "propagate", False)
-        logger.addHandler(caplog.handler)
-        try:
-            backend = self.backend(
-                [{"step": 3, "id": "a"}, {"step": 6, "id": "b"}],
-                {"a": [described("w", None)], "b": [described("w", None)]},
-            )
-            assert backend.fingerprint(3) == (None, "unavailable")
-            assert backend.fingerprint(6) == (None, "unavailable")
-        finally:
-            logger.removeHandler(caplog.handler)
-        assert caplog.text.count("does not report tensor hashes") == 1
+    def test_a_snapshot_without_tensor_hashes_raises(self):
+        """Every Moonclip from the floor up reports them (GPU-618)."""
+        backend = self.backend([{"step": 3, "id": "a"}], {"a": [described("w", None)]})
+        with pytest.raises(RuntimeError, match="without tensor hashes"):
+            backend.fingerprint(3)
 
     def test_the_previous_step_is_fingerprinted_before_the_next_save_starts(self):
         """GPU-136, asserted without a race.
@@ -451,8 +440,7 @@ class TestAWholeRun:
             return audit.read_entries(str(tmp_path / name / audit.AUDIT_FILE))
 
         kept = run("kept", keep_last=5)
-        if kept[0]["fingerprint"] is None:
-            pytest.skip("the installed Moonclip does not report tensor hashes")
+        assert kept[0]["fingerprint"] is not None, "Moonclip reported no tensor hashes"
         tight = run("tight", keep_last=1)
 
         assert [entry["step"] for entry in tight] == [3, 6]
@@ -480,8 +468,7 @@ class TestAWholeRun:
             return [entry["fingerprint"] for entry in entries]
 
         first = fingerprints("first", seed=0)
-        if first[0] is None:
-            pytest.skip("the installed Moonclip does not report tensor hashes")
+        assert first[0] is not None, "Moonclip reported no tensor hashes"
         assert fingerprints("again", seed=0) == first
         assert fingerprints("other", seed=1) != first
 
