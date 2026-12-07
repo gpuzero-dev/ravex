@@ -273,8 +273,11 @@ _PREFIX = "ravex"
 #: in silence and a node idle while uploading looked stuck (GPU-578).
 #: 0.4.9 shuffles the bytes of a full too and writes stores in format 5, which
 #: an older one refuses (GPU-596). 0.4.10 takes ``full=True`` on a save, which
-#: the last checkpoint of a run asks for (GPU-597).
-MOONCLIP_FLOOR = (0, 4, 10)
+#: the last checkpoint of a run asks for (GPU-597). 0.5.0 (GPU-617): from 0.4.11
+#: a store's pins are sealed, and an older one fails on them; its sync copies a
+#: pack a piece at a time, where an older one held it whole in memory beside
+#: the run.
+MOONCLIP_FLOOR = (0, 5, 0)
 
 
 class RemoteNeedsMoonclip(RuntimeError):
