@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Moonclip 0.4.8 or later (GPU-578).** It says once, with its numbers,
+  when the link to the bucket cannot carry a checkpoint before the next one
+  is due, and at the end what the last sync still has to send. With an older
+  one the bucket fell behind in silence, and a node idle while it uploaded
+  looked stuck. Its trial delta that weighs as much as a full is also written
+  as a full, so a fork from that step downloads one full instead of a full
+  and a delta (GPU-583).
+
 ## 0.22.6 — 2026-12-04
 
 ### Fixed

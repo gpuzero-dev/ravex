@@ -267,8 +267,11 @@ _PREFIX = "ravex"
 #: node with 0.4.5 had saved (GPU-566). 0.4.7 caps its pool at four threads
 #: unless ``MOONCLIP_THREADS`` says otherwise: an older one took a thread per
 #: core, and on a big node the cores the training needed while a checkpoint
-#: was written in the background (GPU-571).
-MOONCLIP_FLOOR = (0, 4, 7)
+#: was written in the background (GPU-571). 0.4.8 says once when the link to
+#: the bucket cannot carry a checkpoint before the next one is due, and what
+#: the last sync still has to send: with an older one the bucket fell behind
+#: in silence and a node idle while uploading looked stuck (GPU-578).
+MOONCLIP_FLOOR = (0, 4, 8)
 
 
 class RemoteNeedsMoonclip(RuntimeError):
