@@ -124,9 +124,14 @@ SILENCE_PATIENCE = 120.0
 #: How often a node still dialling the rendezvous says so (GPU-501).
 WAIT_SAY_EVERY = 30.0
 
-#: The forwarders of this process's gated clients. A ``PrefixStore`` takes no
-#: attributes, so nothing else could keep them alive as long as their store.
-_FORWARDERS: List["_Forwarder"] = []
+#: The forwarders of this process's gated clients, one per server, token and
+#: timeout. A ``PrefixStore`` takes no attributes, so nothing else could keep
+#: them alive as long as their store. One a server, not one a ``connect``: the
+#: failover polls connect once a second, and a forwarder each left a listening
+#: socket and its thread behind every time (GPU-618). One forwarder carries any
+#: number of connections, each on its own.
+_FORWARDERS: Dict[Tuple[str, int, bytes, float], "_Forwarder"] = {}
+_FORWARDERS_LOCK = threading.Lock()
 
 
 def parse_address(value: str) -> Tuple[str, int]:
@@ -421,8 +426,11 @@ def connect(address: str, job: str, timeout: float = 300.0, token: Optional[str]
     host, port = parse_address(address)
     secret = job_token(token)
     if secret is not None:
-        forwarder = _Forwarder(host, port, secret, timeout)
-        _FORWARDERS.append(forwarder)
+        with _FORWARDERS_LOCK:
+            key = (host, port, secret, float(timeout))
+            forwarder = _FORWARDERS.get(key)
+            if forwarder is None:
+                forwarder = _FORWARDERS[key] = _Forwarder(host, port, secret, timeout)
         host, port = "127.0.0.1", forwarder.port
     return PrefixStore(JOB_PREFIX % job, _tcp_store(host, port, False, timeout))
 

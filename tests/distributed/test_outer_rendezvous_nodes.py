@@ -76,6 +76,15 @@ def test_a_gated_server_hands_numbers_only_to_the_token(gated_server):
     assert rendezvous.register(rendezvous.connect(gated_server, "job", timeout=10)) == 1
 
 
+def test_connecting_again_reuses_the_forwarder(gated_server):
+    """GPU-618: the failover polls connect once a second, and each call used
+    to leave a listening socket and its thread behind."""
+    before = len(rendezvous._FORWARDERS)
+    stores = [rendezvous.connect(gated_server, "job", timeout=10) for _ in range(5)]
+    assert len(rendezvous._FORWARDERS) == before + 1
+    assert [rendezvous.register(store) for store in stores] == [0, 1, 2, 3, 4]
+
+
 def test_a_node_without_the_token_does_not_get_in(gated_server):
     with pytest.raises(Exception):
         rendezvous.connect(gated_server, "job", timeout=2, token="")
