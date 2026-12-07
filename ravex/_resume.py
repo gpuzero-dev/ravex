@@ -334,18 +334,68 @@ class ResumeManager:
             logger.info("No checkpoint found - starting from scratch")
             return False
 
-        try:
-            older = self._step_every_rank_holds()
-            state: Optional[Dict[str, Any]] = (
-                self.backend.load_step(older) if older is not None else self.backend.load_latest()
-            )
-        except Exception as exc:
-            state = self._fall_back(exc)
+        older = self._step_every_rank_holds()
+        if self._shared_by_ranks():
+            state = self._read_shared_together(older)
+        else:
+            try:
+                state = (
+                    self.backend.load_step(older) if older is not None else self.backend.load_latest()
+                )
+            except Exception as exc:
+                state = self._fall_back(exc)
         if not state:
             logger.warning("Checkpoint present but empty - starting from scratch")
             return False
 
         return self._apply(state, defer_rng)
+
+    def _shared_by_ranks(self) -> bool:
+        """Several ranks resuming from the one store rank 0 wrote for them."""
+        from ravex._dist.collectives import get_world_size
+
+        return (
+            self.config is not None
+            and get_world_size() > 1
+            and not getattr(self.config, "outer_loop", False)
+        )
+
+    def _read_shared_together(self, older: Optional[int]) -> Optional[Dict[str, Any]]:
+        """The same step on every rank, or an error on every rank (GPU-618).
+
+        Each rank reads the store by itself, and a read error on one of them
+        sent ``_fall_back`` to an older step there, or the whole resume to
+        "from scratch", while the others carried on from the newest. DDP was
+        already built, so the parameters never met again, and the step
+        counters took the collectives that follow out of lockstep. Here the
+        ranks agree on the oldest step any of them read and all read that
+        one; failing that, all of them raise, and the caller starts every
+        rank from scratch together, which is what one rank alone does.
+        """
+        from ravex._dist.collectives import NOTHING_TO_RESUME, agree_on_step, all_ranks_agree
+
+        error: Optional[Exception] = None
+        try:
+            state = self.backend.load_step(older) if older is not None else self.backend.load_latest()
+        except Exception as exc:
+            try:
+                state = self._fall_back(exc)
+            except Exception as again:
+                state, error = None, again
+        loaded = int(state["step"]) if state and "step" in state else NOTHING_TO_RESUME
+        step = agree_on_step(loaded)
+        if step >= 0 and step != loaded:
+            logger.info(
+                "Resuming at step %d, the step every rank could read (this rank read %s)",
+                step, loaded,
+            )
+            state = self._read_step(step)
+        if all_ranks_agree(bool(state) and step >= 0):
+            return state
+        raise RuntimeError(
+            "the checkpoint could not be read at one step on every rank (%s)"
+            % (error or "another rank could not read it")
+        )
 
     # ─── an unreadable newest checkpoint (GPU-241) ──────────────────
 

@@ -262,3 +262,44 @@ def test_a_named_step_that_will_not_read_is_not_swapped_for_another():
     with pytest.raises(RuntimeError, match="step 8"):
         ResumeManager(backend, FakeRegistry(), config).try_resume()
     assert backend.loaded == [8]
+
+
+def shared_config(tmp_path):
+    from ravex._config import RavexConfig
+
+    config = RavexConfig()
+    config.storage.path = str(tmp_path)
+    config.track_rng = False
+    return config
+
+
+def test_ranks_on_a_shared_store_resume_at_the_step_every_one_read(monkeypatch, tmp_path):
+    """GPU-618: this rank read 12, another one could only read 8. Each used to
+    resume where it got to, under one DDP model that never met again."""
+    monkeypatch.setattr(distributed, "get_world_size", lambda: 2)
+    monkeypatch.setattr(distributed, "agree_on_step", lambda local: min(local, 8))
+    monkeypatch.setattr(distributed, "all_ranks_agree", lambda ok: bool(ok))
+
+    backend = FakeBackend([4, 8, 12])
+    registry = FakeRegistry()
+
+    assert ResumeManager(backend, registry, shared_config(tmp_path)).try_resume() is True
+    assert backend.loaded == [12, 8]
+    assert registry.step_count == 8
+
+
+def test_a_shared_store_one_rank_cannot_read_stops_every_rank_together(monkeypatch, tmp_path):
+    """Not one rank from scratch beside the others: all of them raise, and the
+    runtime starts every rank over together."""
+    import pytest
+
+    monkeypatch.setattr(distributed, "get_world_size", lambda: 2)
+    monkeypatch.setattr(distributed, "agree_on_step", lambda local: local)
+    monkeypatch.setattr(distributed, "all_ranks_agree", lambda ok: False)
+
+    backend = FakeBackend([4, 8, 12])
+    registry = FakeRegistry()
+
+    with pytest.raises(RuntimeError, match="every rank"):
+        ResumeManager(backend, registry, shared_config(tmp_path)).try_resume()
+    assert registry.restored is None
