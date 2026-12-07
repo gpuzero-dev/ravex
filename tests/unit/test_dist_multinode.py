@@ -300,6 +300,32 @@ class TestTheSharedStorageProbe:
 
         assert storage_is_shared(str(tmp_path / "nope")) is False
 
+    def test_a_rank_that_cannot_write_still_joins_the_gather(
+        self, tmp_path, monkeypatch
+    ):
+        """Leaving before the collective holds every other rank in it until
+        the process group times out (GPU-618)."""
+        from types import SimpleNamespace
+
+        dist = SimpleNamespace(is_available=lambda: True, is_initialized=lambda: True)
+        monkeypatch.setattr("ravex._dist.collectives._dist", lambda: dist)
+        gathered = []
+
+        def gather(dist, value):
+            gathered.append(value)
+            return [value, ".ravex-shared-other"]
+
+        monkeypatch.setattr("ravex._dist.collectives._all_gather_object", gather)
+        monkeypatch.setattr("ravex._dist.collectives.barrier", lambda *a, **k: None)
+
+        def refuse(*args, **kwargs):
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr("os.makedirs", refuse)
+
+        assert storage_is_shared(str(tmp_path / "full")) is False
+        assert gathered == [None], "it left before the gather"
+
 
 class TestWhatItSaysBeforeTheFirstCheckpoint:
     """Three situations, and the difference between them is asked, not assumed.

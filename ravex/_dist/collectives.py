@@ -1186,7 +1186,9 @@ def storage_is_shared(path: str) -> bool:
     A directory that cannot be written to answers False. That is the safe
     reading — it makes the caller assume the checkpoint is split — and an
     unwritable checkpoint directory is a larger problem that the backend will
-    report on its own.
+    report on its own. The rank that could not write still enters the gather,
+    with no marker: leaving before it would hold every other rank there until
+    the process group's timeout (GPU-618).
     """
     import uuid
 
@@ -1198,13 +1200,13 @@ def storage_is_shared(path: str) -> bool:
         with open(os.path.join(path, marker), "w", encoding="utf-8") as handle:
             handle.write("probe")
     except OSError:
-        return False
+        marker = None
 
     try:
         if dist is None or not dist.is_available() or not dist.is_initialized():
             # One process sees whatever it wrote, which is the honest answer
             # for a job that is not distributed at all.
-            return True
+            return marker is not None
 
         names = _all_gather_object(dist, marker)
         shared = all(
@@ -1216,10 +1218,11 @@ def storage_is_shared(path: str) -> bool:
         barrier()
         return shared
     finally:
-        try:
-            os.remove(os.path.join(path, marker))
-        except OSError:
-            pass
+        if marker is not None:
+            try:
+                os.remove(os.path.join(path, marker))
+            except OSError:
+                pass
 
 
 def gather_objects(value, group=None):
