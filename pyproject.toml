@@ -129,7 +129,9 @@ dependencies = ["PyYAML>=5.1"]
 #            while a checkpoint was written in the background.
 #            0.4.8 since GPU-578: an older one let the bucket fall behind
 #            a link too slow for the checkpoints without a word.
-moonclip = ["moonclip>=0.4.8"]
+#            0.4.9 since GPU-596: stores of format 5, an older one refuses them.
+#            0.4.10 since GPU-597: save_tensors(full=True), for the last save.
+moonclip = ["moonclip>=0.4.10"]
 dev = ["pytest>=7", "numpy"]
 
 [project.urls]

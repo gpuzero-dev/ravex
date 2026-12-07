@@ -498,7 +498,7 @@ class TestMoonclipFloor:
         assert tuple(int(part) for part in declared.groups()) == MOONCLIP_FLOOR
 
     @pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
-    @pytest.mark.parametrize("version", ["0.1.2", "0.3.9", "0.4.7", "garbage", None])
+    @pytest.mark.parametrize("version", ["0.1.2", "0.3.9", "0.4.9", "garbage", None])
     def test_an_old_or_unreadable_moonclip_is_refused_not_replaced(self, tmp_path, monkeypatch, version):
         from ravex._backends import MoonclipTooOld
 
@@ -507,7 +507,7 @@ class TestMoonclipFloor:
             get_backend(make_config(tmp_path, backend="moonclip"))
 
     @pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
-    @pytest.mark.parametrize("version", ["0.4.8", "0.4.9.dev0", "1.0.0"])
+    @pytest.mark.parametrize("version", ["0.4.10", "0.4.11.dev0", "1.0.0"])
     def test_the_floor_or_later_is_used(self, tmp_path, monkeypatch, version):
         self._claiming(monkeypatch, version)
         backend = get_backend(make_config(tmp_path, backend="moonclip"))
@@ -658,7 +658,9 @@ def test_adam_on_a_small_head_keeps_its_deltas(tmp_path, monkeypatch):
     """A frozen body and a trained head - the shape of a LoRA - deltas well:
     the optimizer holds a small share, and the body does not move."""
     _, kept = _train_and_list(tmp_path, monkeypatch, frozen=True)
-    assert sum(is_delta for _, is_delta in kept) >= 2, kept
+    assert sum(is_delta for _, is_delta in kept) >= 1, kept
+    # The run's last save is a full whatever the cadence (GPU-597).
+    assert kept[-1] == (50, False), kept
 
 
 @pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")

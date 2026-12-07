@@ -5098,6 +5098,21 @@ class RavexRuntime:
         )
         return False
 
+    def _last_save_is_a_delta(self) -> bool:
+        """Whether the run's last step is stored only as a delta (GPU-597).
+
+        The last save of a run is the one a resume or a fork reads, and a delta
+        needs its full to still be there. When the last step was already saved
+        by the delta window, the final checkpoint writes it again as a full
+        rather than leaving it to that dependency. Only on rank 0 and only for
+        a model that is not sharded, the same runs whose final checkpoint is
+        written by rank 0 alone: no peer waits on this.
+        """
+        if self._backend is None or not is_main_process():
+            return False
+        self._backend.flush()
+        return self._last_saved_step in self._backend.delta_steps()
+
     def shutdown(self) -> None:
         """Final checkpoint plus flush. Safe to call more than once."""
         with self._lock:
@@ -5125,8 +5140,11 @@ class RavexRuntime:
                 self.config.checkpoint_on_exit
                 and self._outer_refused is None
                 and self.registry.step_count > 0
-                and self.registry.step_count != self._last_saved_step
                 and self._final_checkpoint_is_safe()
+                and (
+                    self.registry.step_count != self._last_saved_step
+                    or self._last_save_is_a_delta()
+                )
             ):
                 if self.registry.is_empty():
                     # Written anyway, this would be the newest checkpoint and

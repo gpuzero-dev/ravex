@@ -687,7 +687,7 @@ class _Writer:
             self.pending = None
             del self.durable[: -self.keep_last]
 
-    def save_tensors(self, step, tensors, metadata):
+    def save_tensors(self, step, tensors, metadata, full=False):
         self._land()
         self.pending = step
         if not self.background:

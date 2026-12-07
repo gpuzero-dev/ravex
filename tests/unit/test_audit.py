@@ -247,7 +247,7 @@ class TestMoonclipBackendFingerprint:
         calls = []
         store = {}
 
-        def save_tensors(step, tensors, metadata):
+        def save_tensors(step, tensors, metadata, full=False):
             calls.append(("save", step))
             store.clear()  # keep_last: 1 - the new one replaces the old
             store[step] = "id%d" % step
@@ -296,7 +296,7 @@ class TestMoonclipBackendFingerprint:
             flatten_state_dict=lambda state, prefix, as_tensors: ({}, None)
         )
         backend._manager = SimpleNamespace(
-            save_tensors=lambda step, tensors, metadata: None,
+            save_tensors=lambda step, tensors, metadata, full=False: None,
             describe=described_ids.append,
             list_snapshots=lambda: [],
             last_queue_wait=lambda: 0.0,

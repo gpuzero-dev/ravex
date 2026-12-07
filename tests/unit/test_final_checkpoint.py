@@ -10,14 +10,17 @@ other test either keeps the model alive or is killed.
 """
 
 import gc
+import importlib.util
 import weakref
 
 import pytest
 import torch
 
 import ravex
-from ravex._backends import TorchSaveBackend
+from ravex._backends import TorchSaveBackend, get_backend
 from ravex._config import RavexConfig
+
+HAVE_MOONCLIP = importlib.util.find_spec("moonclip") is not None
 
 
 def backend_at(storage):
@@ -96,3 +99,36 @@ def test_nothing_is_kept_alive_after_the_run(storage):
     returning_run(steps=10, checkpoint_every=4, seen=seen)
     gc.collect()
     assert seen["model"]() is None, "Ravex kept the model alive past shutdown"
+
+@pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
+def test_a_moonclip_run_ends_on_a_full(storage):
+    """The last save is the one a resume or a fork reads (GPU-597).
+
+    With Moonclip the delta window saves every step, so the run's last step
+    is usually already saved - as a delta - when the training function
+    returns, and the final checkpoint used to be skipped as a repeat.
+    """
+
+    @ravex.train_loop(backend="moonclip", checkpoint_every=4)
+    def train():
+        torch.manual_seed(0)
+        model = torch.nn.Linear(256, 256)
+        # Weights that barely move, so a delta pays off and the store holds one.
+        optimizer = torch.optim.SGD(model.parameters(), lr=1e-9)
+        for _ in range(10):
+            model(torch.randn(2, 256)).sum().backward()
+            optimizer.step()
+            optimizer.zero_grad()
+
+    train()
+
+    config = RavexConfig()
+    config.storage.path = str(storage)
+    config.backend = "moonclip"
+    config._normalize()
+    backend = get_backend(config)
+    try:
+        assert backend.latest_step() == 10
+        assert 10 not in backend.delta_steps(), "the run ended on a delta"
+    finally:
+        backend.close()

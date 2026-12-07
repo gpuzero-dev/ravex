@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The last checkpoint of a run is a full (GPU-597).** A resume or a fork
+  from where a run ended reads one snapshot and does not depend on an earlier
+  full surviving retention. When the delta window had already saved the last
+  step as a delta, the end of the run writes it again as a full; only rank 0
+  of a model that is not sharded does that, so no peer waits on it.
+- **Moonclip 0.4.10 or later.** 0.4.9 shuffles the bytes of a full before
+  compressing it, about 10% smaller on deepseek-1b, and writes stores in a
+  format an older Moonclip refuses (GPU-596); 0.4.10 takes the request for a
+  full that the last save makes.
+
 ## 0.22.7 — 2026-12-07
 
 ### Changed

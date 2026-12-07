@@ -175,7 +175,18 @@ class TestSending:
             metrics_endpoint=backend.url,
         )
         def train():
-            tiny(6)
+            # A save between the checkpoint at 4 and the end is the delta: the
+            # run's last save is a full (GPU-597).
+            model = torch.nn.Linear(4, 2)
+            optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+            ravex.track(model=model, optimizer=optimizer)
+            for _ in range(7):
+                ravex.batch_boundary()
+                if ravex.step() == 5:
+                    assert ravex.checkpoint()
+                model(torch.randn(2, 4)).sum().backward()
+                optimizer.step()
+                optimizer.zero_grad()
 
         train()
         run_id = ravex.runs.describe(str(storage))["run_id"]
@@ -254,7 +265,7 @@ class TestSending:
             metrics_token="s3cret",
         )
         def train():
-            tiny(1)
+            tiny(2)
 
         train()
         with open(os.path.join(str(storage), "run.json"), encoding="utf-8") as handle:
@@ -279,7 +290,7 @@ class TestSending:
         # request reaches the backend (GPU-193).
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, metrics_endpoint=backend.url)
         def train():
-            tiny(1)
+            tiny(2)
 
         train()
         assert backend.user_agents == {"ravex"}

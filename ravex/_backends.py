@@ -271,7 +271,10 @@ _PREFIX = "ravex"
 #: the bucket cannot carry a checkpoint before the next one is due, and what
 #: the last sync still has to send: with an older one the bucket fell behind
 #: in silence and a node idle while uploading looked stuck (GPU-578).
-MOONCLIP_FLOOR = (0, 4, 8)
+#: 0.4.9 shuffles the bytes of a full too and writes stores in format 5, which
+#: an older one refuses (GPU-596). 0.4.10 takes ``full=True`` on a save, which
+#: the last checkpoint of a run asks for (GPU-597).
+MOONCLIP_FLOOR = (0, 4, 10)
 
 
 class RemoteNeedsMoonclip(RuntimeError):
@@ -513,7 +516,12 @@ class MoonclipBackend(CheckpointBackend):
         flattened = time.perf_counter()
         waited_here, fingerprinted = self._fingerprint_previous()
         handed = time.perf_counter()
-        self._manager.save_tensors(step=step, tensors=tensors, metadata=metadata)
+        # The last save of a run is a full, so resuming or forking from where
+        # the run ended reads one snapshot (GPU-597).
+        self._manager.save_tensors(
+            step=step, tensors=tensors, metadata=metadata,
+            full=metadata.get("final") == "true",
+        )
         inside_save = time.perf_counter() - handed
         self._last_saved_step = step
 
