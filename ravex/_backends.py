@@ -1348,9 +1348,11 @@ def reachable_rank_stores(config, ranks: Iterable[int]) -> "set[int]":
 def get_backend(config, per_rank: bool = False) -> CheckpointBackend:
     """Build the configured backend, falling back to ``torch_save``.
 
-    The fallback is for a Moonclip that is missing or will not start. One
-    that is installed but older than :data:`MOONCLIP_FLOOR` raises
-    :class:`MoonclipTooOld` instead (GPU-400).
+    The fallback is for a Moonclip that is missing, or that will not start
+    on a store holding nothing yet. One that is installed but older than
+    :data:`MOONCLIP_FLOOR` raises :class:`MoonclipTooOld` instead (GPU-400),
+    and one that will not open a store with checkpoints in it raises too
+    (GPU-618): that store is the run's history.
 
     A missing or broken Moonclip must never stop a training run: the whole
     proposition is that Ravex is invisible when it works and harmless when
@@ -1383,11 +1385,29 @@ def get_backend(config, per_rank: bool = False) -> CheckpointBackend:
                 raise RemoteNeedsMoonclip(
                     "This run's checkpoints go to a bucket, and Moonclip could not open it (%s)" % exc
                 ) from exc
+            if _holds_anything(config.storage.path):
+                # A store with checkpoints in it that will not open is this
+                # run's history, and torch.save finds none of it: the run
+                # would train again from step 0 beside it (GPU-618).
+                raise RuntimeError(
+                    "Moonclip could not open this run's store at %s (%s). Stopping "
+                    "instead of starting from scratch with torch.save beside it"
+                    % (config.storage.path, exc)
+                ) from exc
             logger.warning("Moonclip backend unavailable (%s) - falling back", exc)
         return TorchSaveBackend(config)
 
     if name in ("torch_save", "torch"):
         return TorchSaveBackend(config)
 
-    logger.warning("Unknown backend %r - using torch.save", name)
-    return TorchSaveBackend(config)
+    # `RavexConfig` replaces a name it does not know; one reaching here was set
+    # on a config by hand, and guessing a store for it is how a run resumes
+    # nothing (GPU-618).
+    raise ValueError("Unknown checkpoint backend %r: 'moonclip' or 'torch_save'" % name)
+
+
+def _holds_anything(path: str) -> bool:
+    try:
+        return bool(os.listdir(path))
+    except OSError:
+        return False

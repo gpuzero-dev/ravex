@@ -1301,6 +1301,16 @@ class RavexConfig:
     def _normalize(self) -> None:
         self._coerce()
         self.backend = str(self.backend).strip().lower()
+        if self.backend == "torch":
+            self.backend = "torch_save"
+        if self.backend not in ("moonclip", "torch_save"):
+            # A misspelt name is almost always the default spelt wrong, and
+            # the default is the store a resume will look in (GPU-618).
+            self.problems.append(
+                f"backend={self.backend!r} is not 'moonclip' or 'torch_save'; "
+                "using 'moonclip'"
+            )
+            self.backend = "moonclip"
         self.storage.type = str(self.storage.type).strip().lower()
         self.log_level = str(self.log_level).strip().upper()
 

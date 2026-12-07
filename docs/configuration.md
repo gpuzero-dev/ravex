@@ -27,7 +27,7 @@ ravex status
 | `resume_step` | `RAVEX_RESUME_STEP` | `null` | Come back at this step instead of the newest. A step the store does not hold stops the run and lists the ones it has; see [The run as a document](#the-run-as-a-document). |
 | `resume` | `RAVEX_RESUME` | `true` | Look for an existing checkpoint at startup. Set false to always start clean. |
 | `max_steps` | `RAVEX_MAX_STEPS` | `null` | Hard stop, in optimizer steps. See [Step budgets](#step-budgets). |
-| `backend` | `RAVEX_BACKEND` | `moonclip` | `moonclip` or `torch_save`. Falls back to `torch_save` if Moonclip is missing. |
+| `backend` | `RAVEX_BACKEND` | `moonclip` | `moonclip` or `torch_save`; another name is reported and read as `moonclip`. Falls back to `torch_save` if Moonclip is missing, or will not open a store that is still empty; on a store with checkpoints in it the run stops. |
 | `delta` | `RAVEX_DELTA` | `true` | Moonclip only: Moonclip saves between checkpoints as often as saving costs it room to, deltas while they pay. Off, a full every `checkpoint_every`. See [Saves between checkpoints](#saves-between-checkpoints). |
 | `keep_base_in_memory` | `RAVEX_KEEP_BASE_IN_MEMORY` | `true` | Moonclip only: keep the last full snapshot's bytes resident so the next delta does not have to read them back. Costs a copy of the saved state. See [The write path](#the-write-path). |
 | `async_save` | `RAVEX_ASYNC_SAVE` | `true` | Moonclip only: write in the background. Off, the loop stops until the checkpoint is durable. Diagnostic; see [The write path](#the-write-path). |

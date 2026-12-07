@@ -48,10 +48,43 @@ def test_torch_save_roundtrip(tmp_path):
     backend.close()
 
 
-def test_an_unknown_backend_falls_back_instead_of_raising(tmp_path):
-    backend = get_backend(make_config(tmp_path, backend="nonsense"))
-    assert isinstance(backend, TorchSaveBackend)
-    backend.close()
+def test_an_unknown_backend_name_becomes_the_default_and_says_so(tmp_path):
+    """A misspelt name is the default spelt wrong, and the default's store is
+    where a resume looks; torch.save would find nothing there (GPU-618)."""
+    config = make_config(tmp_path, backend="moonclp")
+    assert config.backend == "moonclip"
+    assert any("backend" in problem for problem in config.problems)
+
+
+def test_an_unknown_backend_set_by_hand_raises(tmp_path):
+    config = make_config(tmp_path)
+    config.backend = "nonsense"
+    with pytest.raises(ValueError, match="nonsense"):
+        get_backend(config)
+
+
+@pytest.mark.parametrize("store_has_files", [False, True])
+def test_a_moonclip_that_will_not_open_falls_back_only_on_an_empty_store(
+    tmp_path, monkeypatch, store_has_files
+):
+    """An empty store has no history to lose; a full one is the run's, and
+    torch.save beside it would train again from step 0 (GPU-618)."""
+    import ravex._backends as backends
+
+    def broken(config):
+        raise OSError("store is locked")
+
+    monkeypatch.setattr(backends, "MoonclipBackend", broken)
+    config = make_config(tmp_path)
+    if store_has_files:
+        (tmp_path / "checkpoints").mkdir()
+        (tmp_path / "checkpoints" / "manifest.json").write_text("{}", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="store is locked"):
+            get_backend(config)
+    else:
+        backend = get_backend(config)
+        assert isinstance(backend, TorchSaveBackend)
+        backend.close()
 
 
 @pytest.mark.parametrize("distributed_env", [False, True])
