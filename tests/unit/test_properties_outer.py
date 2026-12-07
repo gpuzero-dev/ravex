@@ -819,6 +819,18 @@ def test_error_feedback_carries_exactly_what_the_wire_dropped(name):
             assert lost <= bound, "seed %d, %s: %r lost over %d rounds" % (seed, k, lost, rounds)
 
 
+def test_a_report_that_cannot_be_read_back_raises_instead_of_averaging_uncast(tmp_path):
+    """GPU-618: averaging the uncast delta parts this node from its peers by a
+    quantization error, for good. Raising takes it out of the round."""
+    from ravex._dist import report as _report
+    from ravex._dist.exchange import DeltaExchange
+
+    exchange = DeltaExchange(0, FakeStore(), root=str(tmp_path), node="n0", save_dtype="bf16")
+    delta = {"p": torch.ones(4)}
+    with pytest.raises(Exception):
+        exchange.as_published(delta, 1, _report.expectation(delta))
+
+
 @pytest.mark.parametrize("save_dtype", ["bf16", "fp8_block", "fp4_block"])
 def test_a_node_averages_its_own_delta_as_its_peers_read_it(tmp_path, save_dtype):
     """GPU-118: with a cast on the wire, ``as_published`` is the report a peer

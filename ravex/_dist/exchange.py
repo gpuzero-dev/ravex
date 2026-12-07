@@ -1543,21 +1543,15 @@ class DeltaExchange:
         the publish at 0.34 s against 0.13 s uncast — and 0.24 s of that
         difference was the publish lock, which GPU-119 has since removed, not
         this read. The round it is part of spent 2.6 s on the network.
+
+        A report that cannot be read back raises (GPU-618): averaging the
+        uncast delta instead is that separation, said in a warning and then
+        carried for the rest of the run. In a round, the caller takes this
+        node's contribution out; at the seed, the run does not start.
         """
         if not self.save_dtype:
             return delta
-        try:
-            return _report.read_round(self.mine_path, round_number, expected).delta
-        except Exception as exc:
-            logger.warning(
-                "Could not read back this node's own round %d report (%s), so "
-                "it is averaged uncast while the peers average the cast one. "
-                "This node's parameters will part from theirs by the "
-                "quantization error of one round.",
-                round_number,
-                exc,
-            )
-            return delta
+        return _report.read_round(self.mine_path, round_number, expected).delta
 
     # -- fetching ---------------------------------------------------------
 
