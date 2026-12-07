@@ -1072,6 +1072,10 @@ MODEL_STEPS_KEY = "ravex::model_steps"
 #: H as the run has decided it, and the H decided for the next round: 0 for
 #: none (GPU-231).
 INNER_STEPS_KEY = "ravex::inner_steps"
+#: The outer optimizer's own count of steps taken, which ``momentum_warmup``
+#: ramps over (GPU-618). A node that took the buffer without it would weigh the
+#: same buffer at a different momentum from everyone else.
+OPTIMIZER_ROUNDS_KEY = "ravex::optimizer_rounds"
 
 
 def state_payload(loop) -> Dict[str, object]:
@@ -1127,7 +1131,14 @@ def state_payload(loop) -> Dict[str, object]:
         ],
         dtype=torch.int64,
     )
+    payload[OPTIMIZER_ROUNDS_KEY] = _optimizer_rounds(loop)
     return payload
+
+
+def _optimizer_rounds(loop):
+    import torch
+
+    return torch.tensor(int(getattr(loop.optimizer, "rounds", 0)), dtype=torch.int64)
 
 
 def apply_state(loop, payload: Dict[str, object]) -> None:
@@ -1148,6 +1159,8 @@ def apply_state(loop, payload: Dict[str, object]) -> None:
             if current and getattr(loop, "inner_steps", None) is not None:
                 loop.inner_steps = current
                 loop.pending_inner_steps = pending or None
+        elif key == OPTIMIZER_ROUNDS_KEY:
+            loop.optimizer.rounds = int(torch.as_tensor(value).item())
 
     if not outer:
         raise MembershipError(
@@ -1224,6 +1237,7 @@ def state_digest(loop) -> str:
             dtype=torch.int64,
         )
         yield ROUND_KEY, torch.tensor(int(getattr(loop, "round_number", 0)), dtype=torch.int64)
+        yield OPTIMIZER_ROUNDS_KEY, _optimizer_rounds(loop)
 
     digest = hashlib.sha256()
     for name, value in sorted(entries(), key=lambda entry: entry[0]):
@@ -1283,6 +1297,7 @@ def seed_expectation(loop) -> Dict[str, Tuple[str, Tuple[int, ...]]]:
     expected[MODEL_STEPS_KEY] = ("int64", ())
     expected[INNER_STEPS_KEY] = ("int64", (2,))
     expected[ROUND_KEY] = ("int64", ())
+    expected[OPTIMIZER_ROUNDS_KEY] = ("int64", ())
     return expected
 
 

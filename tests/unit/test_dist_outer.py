@@ -624,6 +624,28 @@ def test_a_joiner_takes_the_model_s_step_count_with_its_parameters():
     assert joiner.model_steps == 1234
 
 
+def test_a_joiner_under_momentum_warmup_takes_the_same_next_step():
+    """GPU-618: the ramp counts the optimizer's rounds. A joiner that took the
+    buffer without the count weighed it at momentum 0 while the members used
+    their ramped value, and the models parted from the round it entered."""
+    from ravex._dist.membership import apply_state, state_payload
+
+    member = OuterLoop(tiny_model(), inner_steps=4, momentum_warmup=10)
+    for seed in range(3):
+        generator = torch.Generator().manual_seed(seed)
+        delta = {n: torch.randn(p.shape, generator=generator) for n, p in member.outer.items()}
+        member.apply([Contribution(delta=delta, steps=4)])
+    joiner = OuterLoop(tiny_model(seed=1), inner_steps=4, momentum_warmup=10)
+    apply_state(joiner, state_payload(member))
+    assert joiner.optimizer.rounds == member.optimizer.rounds == 3
+
+    delta = {n: torch.full_like(p, 0.01) for n, p in member.outer.items()}
+    member.apply([Contribution(delta=delta, steps=4)])
+    joiner.apply([Contribution(delta={n: t.clone() for n, t in delta.items()}, steps=4)])
+    for name in member.outer:
+        assert torch.equal(member.outer[name], joiner.outer[name]), name
+
+
 class _SilentExchange:
     """An exchange whose source never sends the state: answering "not yet"
     when ``answers`` is set, gone otherwise (GPU-443)."""
