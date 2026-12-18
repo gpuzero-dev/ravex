@@ -97,6 +97,11 @@ _PREFIX = struct.Struct(">Q")
 #: are more than half of it, the buffer is compacted.
 _COMPACT_AT = 1 << 20
 
+#: Ceiling on a peer's manifest or transfer header (64 MiB): large enough for
+#: hundreds of thousands of store files, small enough that a malformed or
+#: hostile length prefix cannot make the receiver allocate gigabytes.
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+
 Entry = Tuple[str, int]
 
 
@@ -130,8 +135,38 @@ def store_files(path: str) -> List[Entry]:
     return found
 
 
+def _validate_relative(relative: str) -> List[str]:
+    """Check that ``relative`` is a clean relative POSIX path inside a store.
+
+    Names arrive over TCP from peers; accepting ``..``, leading slashes,
+    backslashes or drive prefixes would let a peer write or delete arbitrary
+    files outside the store directory.
+    """
+    if not relative or "\x00" in relative or "\\" in relative:
+        raise ValueError("invalid store path on the wire: %r" % relative)
+    if relative.startswith("/") or relative.endswith("/"):
+        raise ValueError("store path must be relative with no leading or trailing slash: %r" % relative)
+    parts = relative.split("/")
+    if os.path.splitdrive(parts[0])[0] or (len(parts[0]) >= 2 and parts[0][1] == ":"):
+        raise ValueError("store path must not carry a drive prefix: %r" % relative)
+    for part in parts:
+        if not part or part in (".", ".."):
+            raise ValueError("store path must not traverse directories: %r" % relative)
+    return parts
+
+
 def _on_disk(root: str, relative: str) -> str:
-    return os.path.join(root, *relative.split("/"))
+    """Resolve ``relative`` under ``root``, refusing any escape via traversal or symlinks."""
+    parts = _validate_relative(relative)
+    base = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(base, *parts))
+    try:
+        common = os.path.commonpath([base, target])
+    except ValueError:
+        common = ""
+    if common != base or target == base:
+        raise ValueError("store path %r escapes %r" % (relative, root))
+    return target
 
 
 # ─── the two encodings of an entry list ─────────────────────────────────────
@@ -166,6 +201,7 @@ def parse_manifest(blob: bytes) -> List[Entry]:
             name = bytes(blob[offset : offset + name_len]).decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError("manifest carried a name that is not UTF-8") from None
+        _validate_relative(name)
         offset += name_len
         entries.append((name, size))
     return entries
@@ -379,6 +415,10 @@ class StoreWriter:
     def _read_header(self) -> bool:
         blob = memoryview(self._pending)[self._at :]
         try:
+            if len(blob) > MAX_MANIFEST_BYTES:
+                raise ValueError(
+                    "transfer header exceeded the %d byte limit" % MAX_MANIFEST_BYTES
+                )
             if len(blob) < _COUNT.size:
                 return False
             (count,) = _COUNT.unpack_from(blob, 0)
@@ -395,6 +435,7 @@ class StoreWriter:
                     name = bytes(blob[offset : offset + name_len]).decode("utf-8")
                 except UnicodeDecodeError:
                     raise ValueError("a file name on the wire is not UTF-8") from None
+                _validate_relative(name)
                 offset += name_len
                 (flag,) = _FLAG.unpack_from(blob, offset)
                 offset += _FLAG.size
@@ -594,6 +635,10 @@ def prestage_send(sock, source: str, chunk: int = CHUNK) -> int:
     each.
     """
     (manifest_len,) = _PREFIX.unpack(_recv_exactly(sock, _PREFIX.size))
+    if manifest_len > MAX_MANIFEST_BYTES:
+        raise ValueError(
+            "peer manifest length %d exceeds the %d byte limit" % (manifest_len, MAX_MANIFEST_BYTES)
+        )
     peer = dict(parse_manifest(_recv_exactly(sock, manifest_len))) if manifest_len else {}
     # Names alone, no hash, and that is safe for the reason GPU-97 gives: the
     # files a store is made of are immutable once written.

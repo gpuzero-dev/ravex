@@ -255,3 +255,69 @@ def test_a_send_that_fails_stops_the_reader(tmp_path):
     thread.start()
     thread.join(10)
     assert finished.is_set()
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        "",
+        "../escape.bin",
+        "sub/../../escape.bin",
+        "/etc/passwd",
+        "nested//a.bin",
+        "./a.bin",
+        "a/./b.bin",
+        "a\\b.bin",
+        "a\x00b.bin",
+        "C:evil.bin",
+        "C:/evil.bin",
+        "dir/",
+    ],
+)
+def test_store_writer_refuses_path_traversal_and_malformed_names(tmp_path, bad_name):
+    """Untrusted wire names must never write outside the destination store."""
+    payload = b"pwned"
+    header = transport._encode_header([(bad_name, len(payload))], set())
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    writer = transport.StoreWriter(str(dest))
+    try:
+        with pytest.raises(ValueError):
+            writer.feed(header + payload)
+    finally:
+        writer.close()
+    assert not (tmp_path / "escape.bin").exists()
+    assert not writer.commit()
+
+
+def test_parse_manifest_refuses_traversal_names():
+    blob = transport.encode_manifest([("../escape.bin", 4)])
+    with pytest.raises(ValueError):
+        transport.parse_manifest(blob)
+
+
+def test_prestage_send_refuses_oversized_manifest_length(tmp_path):
+    """A hostile 64-bit length prefix must fail before allocating a giant buffer."""
+    write(tmp_path / "s", "a.bin", b"\x01" * 8)
+    oversized = transport._PREFIX.pack(transport.MAX_MANIFEST_BYTES + 1)
+    with pytest.raises(ValueError, match="limit"):
+        transport.prestage_send(Wire(oversized), str(tmp_path / "s"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need privileges on Windows")
+def test_store_writer_refuses_symlink_escape_inside_destination(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "link").symlink_to(outside)
+
+    header = transport._encode_header([("link/escape.bin", 4)], set())
+    writer = transport.StoreWriter(str(dest))
+    try:
+        with pytest.raises(ValueError, match="escapes"):
+            writer.feed(header + b"data")
+    finally:
+        writer.close()
+    assert not (outside / "escape.bin").exists()
+
