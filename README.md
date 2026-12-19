@@ -7,6 +7,11 @@ built, counts every `optimizer.step()`, and writes a checkpoint on the cadence
 you configured. If the process dies, running the same command again picks up
 where it stopped.
 
+Use it on its own, with no account; or send its metrics to the free
+[GPU Zero](https://gpuzero.dev/?utm_source=github&utm_medium=readme&utm_campaign=ravex) console,
+with a token and no cloud keys; or let GPU Zero start the GPUs too, in your own
+RunPod, vast.ai, Scaleway or AWS account.
+
 ## Install
 
 ```bash
