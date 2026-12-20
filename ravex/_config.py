@@ -779,6 +779,24 @@ class RavexConfig:
     announce: bool = True
     fallback_on_error: bool = True
 
+    #: Automatic in-run recovery from out-of-memory errors (GPU-591). On by
+    #: default: when an OOM hits, ranks agree on the phase and step down a
+    #: ladder (activation checkpointing, optional micro-batch splitting,
+    #: optimizer state CPU offload) before stopping cleanly.
+    #: Also ``RAVEX_OOM_RECOVERY``.
+    oom_recovery: bool = True
+
+    #: Allow splitting a batch into micro-batches on OOM (GPU-591). Off by
+    #: default because dividing loss by the number of pieces is exact only for
+    #: packed fixed-length token batches with a mean reduction.
+    #: Also ``RAVEX_SPLIT_ON_OOM``.
+    split_on_oom: bool = False
+
+    #: Warn once during steps 1-3 when free CUDA headroom
+    #: ``(total - peak) / total`` drops below this fraction (in ``[0.0, 1.0)``).
+    #: Set to ``0.0`` to disable the warning. Also ``RAVEX_OOM_MEMORY_MARGIN``.
+    oom_memory_margin: float = 0.10
+
     framework_auto_detect: bool = True
 
     # Purely informational, surfaced in checkpoint metadata. Also the run's
@@ -1108,6 +1126,12 @@ class RavexConfig:
             self.announce = _as_bool(value, self.announce)
         if (value := get("FALLBACK_ON_ERROR")) is not None:
             self.fallback_on_error = _as_bool(value, self.fallback_on_error)
+        if (value := get("OOM_RECOVERY")) is not None:
+            self.oom_recovery = _as_bool(value, self.oom_recovery)
+        if (value := get("SPLIT_ON_OOM")) is not None:
+            self.split_on_oom = _as_bool(value, self.split_on_oom)
+        if (value := get("OOM_MEMORY_MARGIN")) is not None:
+            self.oom_memory_margin = _as_float(value, self.oom_memory_margin)
         if (value := get("RUN_ID")) is not None:
             self.run_id = value
         if (value := get("NAME")) is not None:
@@ -1226,6 +1250,8 @@ class RavexConfig:
             "outer_error_feedback",
             "outer_overlap",
             "fallback_on_error",
+            "oom_recovery",
+            "split_on_oom",
             "framework_auto_detect",
             "audit_log",
             "metrics",
@@ -1431,6 +1457,14 @@ class RavexConfig:
             self.metrics_every = 1
         if self.histograms_every < 0:
             self.histograms_every = 0
+        margin = _as_float(self.oom_memory_margin, -1.0)
+        if not (0.0 <= margin < 1.0):  # NaN and inf too
+            self.problems.append(
+                f"oom_memory_margin={self.oom_memory_margin!r} is not a fraction "
+                "in [0.0, 1.0); using 0.1"
+            )
+            margin = 0.10
+        self.oom_memory_margin = margin
         if self.preemption_notice is not None:
             notice = _as_float(self.preemption_notice, -1.0)
             if not notice > 0:  # NaN too
@@ -1804,6 +1838,9 @@ CONFIG_TIERS: Dict[str, Tuple[str, ...]] = {
         "track_dataloaders",
         "track_rng",
         "fallback_on_error",
+        "oom_recovery",
+        "split_on_oom",
+        "oom_memory_margin",
         "framework_auto_detect",
     ),
 }

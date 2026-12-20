@@ -276,6 +276,13 @@ Python 3.11 and later, each for as long as CPython supports it.
   checkpoint is the last periodic one.
 - A failed checkpoint is lost, logged, and tried again at the next one;
   a failure inside Ravex never stops the training (`fallback_on_error`).
+- Mid-run OOM recovery (`oom_recovery`, on by default) coordinates across ranks
+  and escalates through activation checkpointing, opt-in micro-batch splitting
+  (`split_on_oom=True`, safe only for packed fixed-length batches with mean
+  loss), and optimizer CPU offload before stopping cleanly. An OOM inside
+  `optimizer.step()` rolls back to the last checkpoint on disk instead of
+  saving potentially half-updated weights. See
+  [`docs/configuration.md`](docs/configuration.md#automatic-oom-recovery).
 
 What changed between versions is in the [CHANGELOG](CHANGELOG.md).
 

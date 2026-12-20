@@ -210,6 +210,9 @@ class RavexRuntime:
     #: fit in the notice. Decided once, on the first cadence that sees the
     #: flag.
     _emergency_declined: Optional[bool] = None
+    _oom_state: Any = None
+    _force_resume: bool = False
+    _suppress_exit_checkpoint: bool = False
 
 
     @property
@@ -246,6 +249,15 @@ class RavexRuntime:
             from ravex._outer_controller import OuterLoopController
             ctrl = OuterLoopController(self)
             self.__dict__["_outer_ctrl"] = ctrl
+        return ctrl
+
+    @property
+    def oom(self):
+        ctrl = self.__dict__.get("_oom_ctrl")
+        if ctrl is None:
+            from ravex._oom import OOMRecoveryController
+            ctrl = OOMRecoveryController(self)
+            self.__dict__["_oom_ctrl"] = ctrl
         return ctrl
 
     def __init__(self, config: Optional[RavexConfig] = None):
@@ -288,6 +300,9 @@ class RavexRuntime:
         self._restoring = False
         self._elastic: bool = False
         self._in_memory_state: Optional[Dict[str, Any]] = None
+        self._oom_state: Any = None
+        self._force_resume: bool = False
+        self._suppress_exit_checkpoint: bool = False
         #: The thread that opened the runtime, the training's: the only one a
         #: resume runs on. Another that asks `ravex.step()` (a probe, a
         #: progress bar) reads the count and leaves the restore to the loop,
@@ -546,6 +561,10 @@ class RavexRuntime:
             cuda = False
         if cuda:
             hold_the_threshold()
+            if self.config.oom_recovery:
+                from ravex._oom import configure_cuda_allocator
+
+                configure_cuda_allocator()
 
         try:
             from ravex._frameworks import detect_framework, get_adapter
@@ -920,6 +939,11 @@ class RavexRuntime:
             self._log_step_metrics(optimizer)
             self._log_training_metrics(optimizer)
 
+        if self.config.oom_recovery:
+            self.oom.note_step_mutated()
+            self.oom.check_startup_headroom()
+            self.oom.check_peer_oom()
+
         if self.config.outer_loop:
             outer = self._outer_loop()
             if outer is not None:
@@ -1039,8 +1063,12 @@ class RavexRuntime:
     def _forward_boundary(self, module: Any, args: Any, kwargs: Any = None) -> None:
         if not self._enabled or self._shutdown_done:
             return
+        if self.config.oom_recovery:
+            self.oom.check_peer_oom()
         if self._iteration_armed:
             self.on_batch_boundary()
+        if self.config.oom_recovery and getattr(module, "training", False):
+            self.oom.enter_phase("forward")
         if self._metrics is not None and getattr(module, "training", False):
             self._count_tokens(args, kwargs)
 
@@ -1200,6 +1228,9 @@ class RavexRuntime:
         return self.telemetry._charted(optimizer)
 
     def before_step(self, optimizer: Any) -> None:
+        if self.config.oom_recovery:
+            self.oom.check_peer_oom()
+            self.oom.enter_phase("optimizer_step")
         return self.telemetry.before_step(optimizer)
 
     # ─── the outer loop, GPU-113 ────────────────────────────────────────
@@ -1378,6 +1409,8 @@ class RavexRuntime:
             # exception the refusal is.)
             if not refused:
                 self._open_segment()
+            if self.config.oom_recovery:
+                self.oom.apply_active_rungs()
 
     def _open_segment(self) -> None:
         """Open this execution's metrics segment and its ``run.json``."""
@@ -1404,7 +1437,7 @@ class RavexRuntime:
         # where the process group is up to find out.
         self._announce_storage_topology()
         has_in_memory = self._in_memory_state is not None
-        if not self.config.resume and not has_in_memory:
+        if not self.config.resume and not has_in_memory and not self._force_resume:
             return
         if not self._ensure_backend():
             return
@@ -2043,7 +2076,8 @@ class RavexRuntime:
                 self._land_round(wait=True, leaving=True)
             if (
                 self.config.checkpoint_on_exit
-                and self.exit_state != "regrouping"
+                and self.exit_state not in ("regrouping", "recovering")
+                and not self._suppress_exit_checkpoint
                 and self._outer_refused is None
                 and self.registry.step_count > 0
                 and self._final_checkpoint_is_safe()
@@ -2066,7 +2100,7 @@ class RavexRuntime:
                 else:
                     self.checkpoint(final=True)
             self.registry.release_pins()
-            if self.exit_state != "regrouping":
+            if self.exit_state not in ("regrouping", "recovering"):
                 self._record_status(self.exit_state)
             if self._metrics is not None:
                 # After the final checkpoint, whose duration is a metric, and
@@ -2137,6 +2171,12 @@ class RavexRuntime:
         except Exception as exc:
             logger.warning("Shutdown error: %s", exc)
         finally:
+            oom_ctrl = self.__dict__.get("_oom_ctrl")
+            if oom_ctrl is not None:
+                try:
+                    oom_ctrl.uninstall()
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.debug("Could not uninstall OOM recovery hooks: %s", exc)
             # Last, not first: a second SIGTERM during the final checkpoint
             # above should still find the flag, not kill a write half done.
             self._remove_signal_handler()
@@ -2169,6 +2209,12 @@ def reset_runtime() -> None:
             # A model that outlives the run, evaluated after it, must not call
             # into a runtime that is gone.
             _runtime.unwatch_iterations()
+            oom_ctrl = _runtime.__dict__.get("_oom_ctrl")
+            if oom_ctrl is not None:
+                try:
+                    oom_ctrl.uninstall()
+                except Exception:
+                    pass
             if _runtime._patches is not None:
                 _runtime._patches.uninstall()
             try:

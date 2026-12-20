@@ -171,18 +171,26 @@ def train_loop(
 
             _collect_before_finalizing_once()
             pending_state: Optional[dict] = None
+            oom_state: Any = None
+            force_resume = False
             regroups = 0
             while True:
                 _activate(
                     _elastic=bool(elastic),
                     _in_memory_state=pending_state,
+                    _oom_state=oom_state,
+                    _force_resume=force_resume,
                     **overrides,
                 )
                 pending_state = None
+                force_resume = False
                 preempted = False
                 stopped = None
                 regrouping = False
+                recovering = False
                 next_state: Optional[dict] = None
+                next_oom_state: Any = None
+                next_force_resume = False
                 regroup_callback: Optional[Callable[[], Any]] = None
                 regroup_reason = ""
                 try:
@@ -234,14 +242,34 @@ def train_loop(
                 except BaseException as exc:
                     # So `status.json`, and the dashboard reading it, says how the
                     # run ended rather than that it finished.
+                    from ravex._oom import is_oom_error
                     from ravex._runtime import get_runtime
 
                     runtime = get_runtime(create=False)
-                    if runtime is not None:
-                        runtime.exit_state = _exit_state(exc)
-                        if isinstance(exc, KeyboardInterrupt):
-                            stopped = runtime
-                    raise
+                    if (
+                        runtime is not None
+                        and runtime.enabled
+                        and runtime.config.oom_recovery
+                        and is_oom_error(exc)
+                    ):
+                        action, cand_oom_state, cand_mem_state, cand_force = (
+                            runtime.oom.prepare_recovery(exc)
+                        )
+                        if action == "recover":
+                            runtime.exit_state = "recovering"
+                            next_oom_state = cand_oom_state
+                            next_state = cand_mem_state
+                            next_force_resume = cand_force
+                            recovering = True
+                        else:
+                            runtime.exit_state = "failed"
+                            raise
+                    else:
+                        if runtime is not None:
+                            runtime.exit_state = _exit_state(exc)
+                            if isinstance(exc, KeyboardInterrupt):
+                                stopped = runtime
+                        raise
                 finally:
                     deactivate()
                     if stopped is not None:
@@ -250,6 +278,11 @@ def train_loop(
                         stopped.announce_stopped()
                     if preempted:
                         _die_of_sigterm()
+                if recovering:
+                    pending_state = next_state
+                    oom_state = next_oom_state
+                    force_resume = next_force_resume
+                    continue
                 if regrouping:
                     logging.getLogger("ravex").info(
                         "Elastic regroup #%d (%s): re-entering training loop",
@@ -524,6 +557,8 @@ def _activate(
     *,
     _elastic: bool = False,
     _in_memory_state: Optional[dict] = None,
+    _oom_state: Any = None,
+    _force_resume: bool = False,
     **overrides: object,
 ) -> None:
     """Build the runtime and install the patches. The decorator's entry half.
@@ -568,6 +603,8 @@ def _activate(
     runtime = RavexRuntime(config)
     runtime._elastic = bool(_elastic)
     runtime._in_memory_state = _in_memory_state
+    runtime._oom_state = _oom_state
+    runtime._force_resume = bool(_force_resume)
     runtime_module._runtime = runtime
     runtime.activate()
 

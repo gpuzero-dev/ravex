@@ -108,7 +108,44 @@ and **Advanced, storage engine, and diagnostics**. All keys remain flat in
 | `track_dataloaders` | `RAVEX_TRACK_DATALOADERS` | `true` | Track and restore the dataset position. |
 | `track_rng` | `RAVEX_TRACK_RNG` | `true` | Save and restore torch / CUDA / Python / NumPy RNG state. |
 | `fallback_on_error` | `RAVEX_FALLBACK_ON_ERROR` | `true` | On an unexpected error, log it and let training continue; the checkpoint is retried at the next one. Set `false` to raise instead. |
+| `oom_recovery` | `RAVEX_OOM_RECOVERY` | `true` | Coordinate across ranks on mid-run OOM and step down a recovery ladder on the same machine (`activation_checkpointing`, optional `split_2`/`split_4`/`split_8`, `optimizer_cpu_offload`) before stopping cleanly. See [Automatic OOM recovery](#automatic-oom-recovery). |
+| `split_on_oom` | `RAVEX_SPLIT_ON_OOM` | `false` | Allow micro-batch splitting (`split_2`, `split_4`, `split_8`) during OOM recovery. Opt-in because dividing loss by `N` is exact only for packed fixed-length token batches with a mean reduction. |
+| `oom_memory_margin` | `RAVEX_OOM_MEMORY_MARGIN` | `0.10` | Warn once during steps 1–3 if free CUDA headroom `(total - peak) / total` drops below this fraction (in `[0.0, 1.0)`). Set `0` to disable. |
 | `frameworks.auto_detect` | — | `true` | Whether to identify the training framework in use. File only: there is no environment variable for it. |
+
+### Automatic OOM recovery
+
+When `oom_recovery: true` (the default), Ravex sets
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` at startup if neither
+`PYTORCH_CUDA_ALLOC_CONF` nor `PYTORCH_ALLOC_CONF` is set, and warns once
+during steps 1–3 when CUDA memory headroom falls below `oom_memory_margin`.
+
+On a mid-run OOM, ranks coordinate over the rendezvous store (falling back to
+collectives) so every rank agrees on the highest-severity phase and the next
+rung supported by all ranks:
+
+1. **`activation_checkpointing`** — wraps blocks in the largest
+   `nn.ModuleList` (at least 2 blocks) with `use_reentrant=False`. Bit-identical
+   gradients, moderate extra compute.
+2. **`split_2` / `split_4` / `split_8`** — **opt-in only** via
+   `split_on_oom: true`. Splits each batch along dimension 0, scales backward
+   by `1 / N`, and defers `zero_grad`, `clip_grad_norm_`, `optimizer.step`, LR
+   scheduler, and AMP scaler calls until the last micro-batch. Safe **only**
+   for packed fixed-length token batches with a mean loss reduction; unsafe
+   for variable-length padding, batch-dependent reductions (e.g. BatchNorm),
+   or sum losses.
+3. **`optimizer_cpu_offload`** — keeps optimizer state tensors on CPU between
+   steps and moves them to the parameter device only during `optimizer.step()`.
+   Significant host-device copy cost, preserves exact step math.
+4. **Clean stop** — if no rung remains (or if OOM hits in `optimizer.step()`
+   with no checkpoint on disk), Ravex stops cleanly and records structured
+   diagnostics under `failure` in `status.json`.
+
+OOM during `forward`/`backward` rewinds the sampler by one batch, restores the
+pre-batch RNG, captures live state in memory, and re-enters `train_loop` on the
+next rung. OOM during `optimizer.step()` never saves an exit checkpoint and
+never resumes from in-memory state: it rolls back to the last checkpoint on
+disk.
 
 ### Sharded models
 

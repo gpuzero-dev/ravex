@@ -170,6 +170,15 @@ class TelemetryController:
             extra["final_step"] = final
             if self._rt._step_seconds is not None:
                 extra["remaining_seconds"] = round(max(0, final - self._rt.registry.step_count) * self._rt._step_seconds, 1)
+        oom_ctrl = self._rt.__dict__.get("_oom_ctrl")
+        if oom_ctrl is not None:
+            rungs = oom_ctrl.active_rungs
+            if rungs:
+                extra["oom_rungs"] = rungs
+            if self._rt.exit_state == "failed" and oom_ctrl.failure_report is not None:
+                extra["failure"] = oom_ctrl.failure_report
+        elif self._rt._oom_state is not None and self._rt._oom_state.rungs:
+            extra["oom_rungs"] = list(self._rt._oom_state.rungs)
         return extra or None
 
     def _record_status(self, state: str) -> None:

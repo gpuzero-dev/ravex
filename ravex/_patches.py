@@ -111,9 +111,11 @@ def install_all_patches(registry, runtime) -> PatchSet:
 
     _patch_module(patches, registry, torch)
     _patch_optimizer(patches, registry, runtime, torch)
-    _patch_scheduler(patches, registry, torch)
-    _patch_scaler(patches, registry, torch)
+    _patch_scheduler(patches, registry, runtime, torch)
+    _patch_scaler(patches, registry, runtime, torch)
     _patch_clip_grad_norm(patches, runtime, torch)
+    if getattr(runtime.config, "oom_recovery", False):
+        _patch_oom_hooks(patches, runtime, torch)
     if runtime.config.track_dataloaders:
         _patch_dataloader(patches, registry, runtime, torch)
 
@@ -155,6 +157,8 @@ def _patch_optimizer(patches: PatchSet, registry, runtime, torch) -> None:
     def on_init(optimizer, _result):
         registry.register_optimizer(optimizer)
         _attach_step_hook(optimizer, runtime)
+        if getattr(runtime.config, "oom_recovery", False):
+            runtime.oom.apply_active_rungs()
         # The models it trains exist by now - it was built from their
         # parameters - and their forwards are where the iterations start.
         runtime.watch_iterations(optimizer)
@@ -233,6 +237,8 @@ def _patch_clip_grad_norm(patches: PatchSet, runtime, torch) -> None:
 
     @functools.wraps(original)
     def clip_grad_norm_(parameters, max_norm, norm_type=2.0, *args, **kwargs):
+        if getattr(runtime.config, "oom_recovery", False) and runtime.oom.should_defer_step():
+            return torch.tensor(0.0)
         total = original(parameters, max_norm, norm_type, *args, **kwargs)
         try:
             # The L2 norm only: another `norm_type` is not what the chart is
@@ -246,7 +252,7 @@ def _patch_clip_grad_norm(patches: PatchSet, runtime, torch) -> None:
     patches.apply(torch.nn.utils, "clip_grad_norm_", clip_grad_norm_)
 
 
-def _patch_scheduler(patches: PatchSet, registry, torch) -> None:
+def _patch_scheduler(patches: PatchSet, registry, runtime, torch) -> None:
     scheduler_module = torch.optim.lr_scheduler
     base = getattr(scheduler_module, "LRScheduler", None) or getattr(
         scheduler_module, "_LRScheduler", None
@@ -255,13 +261,24 @@ def _patch_scheduler(patches: PatchSet, registry, torch) -> None:
     def on_init(scheduler, _result):
         registry.register_scheduler(scheduler)
 
+    oom_enabled = getattr(runtime.config, "oom_recovery", False)
     for cls in (base, getattr(scheduler_module, "ReduceLROnPlateau", None)):
         if cls is None:
             continue
         patches.apply(cls, "__init__", _wrap(cls.__init__, on_init))
+        if oom_enabled and hasattr(cls, "step"):
+            orig_step = cls.step
+
+            @functools.wraps(orig_step)
+            def guarded_sched_step(self, *args, _orig=orig_step, **kwargs):
+                if runtime.oom.should_defer_step():
+                    return None
+                return _orig(self, *args, **kwargs)
+
+            patches.apply(cls, "step", guarded_sched_step)
 
 
-def _patch_scaler(patches: PatchSet, registry, torch) -> None:
+def _patch_scaler(patches: PatchSet, registry, runtime, torch) -> None:
     """Patch the AMP grad scaler, wherever this torch version keeps it."""
 
     def on_init(scaler, _result):
@@ -280,6 +297,62 @@ def _patch_scaler(patches: PatchSet, registry, torch) -> None:
         return
 
     patches.apply(scaler_cls, "__init__", _wrap(scaler_cls.__init__, on_init))
+    if getattr(runtime.config, "oom_recovery", False):
+        for method_name in ("step", "update"):
+            if hasattr(scaler_cls, method_name):
+                orig_method = getattr(scaler_cls, method_name)
+
+                @functools.wraps(orig_method)
+                def guarded_scaler_method(self, *args, _orig=orig_method, **kwargs):
+                    if runtime.oom.should_defer_step():
+                        return None
+                    return _orig(self, *args, **kwargs)
+
+                patches.apply(scaler_cls, method_name, guarded_scaler_method)
+
+
+def _patch_oom_hooks(patches: PatchSet, runtime, torch) -> None:
+    """Patch ``Tensor.backward`` and ``Optimizer.zero_grad`` for OOM recovery (GPU-591)."""
+    from ravex._oom import is_oom_error
+
+    orig_backward = torch.Tensor.backward
+
+    @functools.wraps(orig_backward)
+    def patched_backward(self, gradient=None, retain_graph=None, create_graph=False, inputs=None):
+        oom = runtime.oom
+        scale = oom.backward_scale()
+        if scale != 1.0:
+            if gradient is None:
+                gradient = torch.full_like(self, scale)
+            else:
+                gradient = gradient * scale
+        oom.enter_phase("backward")
+        try:
+            result = orig_backward(
+                self,
+                gradient=gradient,
+                retain_graph=retain_graph,
+                create_graph=create_graph,
+                inputs=inputs,
+            )
+        except BaseException as exc:
+            if not is_oom_error(exc):
+                oom.leave_phase()
+            raise
+        oom.leave_phase()
+        return result
+
+    patches.apply(torch.Tensor, "backward", patched_backward)
+
+    orig_zero_grad = torch.optim.Optimizer.zero_grad
+
+    @functools.wraps(orig_zero_grad)
+    def patched_zero_grad(self, set_to_none: bool = True):
+        if runtime.oom.should_suppress_zero_grad():
+            return None
+        return orig_zero_grad(self, set_to_none=set_to_none)
+
+    patches.apply(torch.optim.Optimizer, "zero_grad", patched_zero_grad)
 
 
 # ─── dataloaders ────────────────────────────────────────────────────
@@ -451,6 +524,9 @@ class _BatchBoundaryIterator:
         self._restart = restart
         self._yielded = 0
         self._restarted = False
+        self._pending_pieces: List[Any] = []
+        self._piece_index = 0
+        self._piece_total = 1
 
     def __iter__(self):
         return self
@@ -487,6 +563,15 @@ class _BatchBoundaryIterator:
         return True
 
     def __next__(self):
+        if self._pending_pieces:
+            piece = self._pending_pieces.pop(0)
+            index = self._piece_index
+            self._piece_index += 1
+            if getattr(self._runtime.config, "oom_recovery", False):
+                self._runtime.oom.set_piece(index, self._piece_total)
+                self._runtime.oom.enter_phase("forward")
+            return piece
+
         try:
             self._runtime.on_batch_boundary()
 
@@ -517,6 +602,25 @@ class _BatchBoundaryIterator:
         self._yielded += 1
         if self._tracked is not None:
             self._tracked.note_consumed()
+
+        if getattr(self._runtime.config, "oom_recovery", False):
+            oom = self._runtime.oom
+            oom.note_batch_start(batch, self._tracked)
+            wanted = oom.split_pieces
+            if wanted > 1:
+                from ravex._oom import split_batch
+
+                pieces = split_batch(batch, wanted)
+                if pieces is not None and len(pieces) > 1:
+                    self._piece_total = len(pieces)
+                    self._piece_index = 1
+                    self._pending_pieces = pieces[1:]
+                    oom.set_piece(0, self._piece_total)
+                    return pieces[0]
+                oom.warn_unsplit_once(batch, wanted)
+            self._piece_total = 1
+            self._piece_index = 0
+            oom.set_piece(0, 1)
         return batch
 
     def __len__(self):
