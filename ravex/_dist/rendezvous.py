@@ -60,6 +60,7 @@ import logging
 import os
 import re
 import secrets
+import select
 import socket
 import ssl
 import threading
@@ -245,30 +246,167 @@ def _close(*socks) -> None:
             pass
 
 
+_PIPE_HIGH_WATER = 262144
+
+
 def _pipe(one, other) -> None:
-    """Bytes both ways between two sockets, until either end is done."""
+    """Bytes both ways between two sockets on one thread.
 
-    def pump(source, sink):
+    A single non-blocking ``select.select`` loop avoids sharing an
+    ``ssl.SSLSocket`` across two threads, which deadlocks OpenSSL / Python
+    3.14t free-threaded critical sections under concurrent ``recv`` and
+    ``sendall``.
+    """
+    try:
+        one.setblocking(False)
+        other.setblocking(False)
+    except OSError:
+        _close(one, other)
+        return
+
+    peer = {one: other, other: one}
+    buf: Dict[socket.socket, bytearray] = {one: bytearray(), other: bytearray()}
+    want_write_for_read: set[socket.socket] = set()
+    want_read_for_write: set[socket.socket] = set()
+    eof_seen = False
+
+    def _try_flush(dst: socket.socket) -> bool:
+        pending = buf[dst]
+        if not pending:
+            want_read_for_write.discard(dst)
+            return True
         try:
-            while True:
-                data = source.recv(65536)
-                if not data:
-                    break
-                sink.sendall(data)
-        except OSError:
-            pass
-        finally:
-            for sock in (source, sink):
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
+            sent = dst.send(pending)
+        except (ssl.SSLWantWriteError, BlockingIOError):
+            want_read_for_write.discard(dst)
+            return True
+        except ssl.SSLWantReadError:
+            want_read_for_write.add(dst)
+            return True
+        except (OSError, ValueError):
+            return False
+        if sent == 0:
+            return False
+        del pending[:sent]
+        if not pending:
+            want_read_for_write.discard(dst)
+        return True
 
-    back = threading.Thread(target=pump, args=(other, one), daemon=True)
-    back.start()
-    pump(one, other)
-    back.join()
-    _close(one, other)
+    def _flush_on_eof() -> None:
+        deadline = time.monotonic() + 2.0
+        while (buf[one] or buf[other]) and time.monotonic() < deadline:
+            rlist: List[socket.socket] = []
+            wlist: List[socket.socket] = []
+            for dst in (one, other):
+                if not buf[dst]:
+                    continue
+                if dst in want_read_for_write:
+                    rlist.append(dst)
+                else:
+                    wlist.append(dst)
+            if not rlist and not wlist:
+                break
+            timeout = max(0.0, min(0.05, deadline - time.monotonic()))
+            try:
+                readable, writable, _ = select.select(rlist, wlist, [], timeout)
+            except (OSError, ValueError):
+                return
+            for dst in set(readable) | set(writable):
+                if not _try_flush(dst):
+                    return
+
+    try:
+        while not eof_seen:
+            # Drain buffered decrypted TLS records before sleeping in select.
+            for src in (one, other):
+                dst = peer[src]
+                while len(buf[dst]) < _PIPE_HIGH_WATER and isinstance(src, ssl.SSLSocket) and src.pending() > 0:
+                    try:
+                        data = src.recv(65536)
+                    except (ssl.SSLWantReadError, BlockingIOError):
+                        break
+                    except ssl.SSLWantWriteError:
+                        want_write_for_read.add(src)
+                        break
+                    except (OSError, ValueError):
+                        eof_seen = True
+                        break
+                    if not data:
+                        eof_seen = True
+                        break
+                    buf[dst].extend(data)
+                    if not _try_flush(dst):
+                        eof_seen = True
+                        break
+                if eof_seen:
+                    break
+            if eof_seen:
+                break
+
+            rlist = []
+            wlist = []
+            for sock in (one, other):
+                dst = peer[sock]
+                can_read = len(buf[dst]) < _PIPE_HIGH_WATER
+                if sock in want_write_for_read and can_read:
+                    wlist.append(sock)
+                elif sock in want_read_for_write and buf[sock]:
+                    rlist.append(sock)
+                else:
+                    if can_read:
+                        rlist.append(sock)
+                    if buf[sock]:
+                        wlist.append(sock)
+
+            if not rlist and not wlist:
+                break
+
+            try:
+                readable, writable, _ = select.select(rlist, wlist, [], 0.25)
+            except (OSError, ValueError):
+                break
+
+            ready_read = set(readable)
+            ready_write = set(writable)
+
+            for sock in (one, other):
+                # Retry send if socket is writable or TLS wanted read for write.
+                if buf[sock] and (sock in ready_write or (sock in want_read_for_write and sock in ready_read)):
+                    if not _try_flush(sock):
+                        eof_seen = True
+                        break
+                # Retry recv if socket is readable or TLS wanted write for read.
+                dst = peer[sock]
+                if len(buf[dst]) < _PIPE_HIGH_WATER and (
+                    (sock in want_write_for_read and sock in ready_write)
+                    or (sock not in want_write_for_read and sock in ready_read)
+                ):
+                    want_write_for_read.discard(sock)
+                    try:
+                        data = sock.recv(65536)
+                    except (ssl.SSLWantReadError, BlockingIOError):
+                        continue
+                    except ssl.SSLWantWriteError:
+                        want_write_for_read.add(sock)
+                        continue
+                    except (OSError, ValueError):
+                        eof_seen = True
+                        break
+                    if not data:
+                        eof_seen = True
+                        break
+                    buf[dst].extend(data)
+                    if not _try_flush(dst):
+                        eof_seen = True
+                        break
+        _flush_on_eof()
+    finally:
+        for sock in (one, other):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        _close(one, other)
 
 
 class _Listener:
