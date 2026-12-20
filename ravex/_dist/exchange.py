@@ -570,11 +570,13 @@ def _collect_round(exchange: "DeltaExchange", round_number: int, mine, expected,
             logger.warning("Could not publish round %d: %s", round_number, exc)
             offered = False
     published = time.monotonic()
+    gather_failed = False
     try:
         received = exchange.gather_by_rank(peers, round_number, expected, deadline)
     except Exception as exc:
         logger.warning("Could not gather round %d: %s", round_number, exc)
         received = {}
+        gather_failed = True
     gathered = time.monotonic()
 
     # **This node proposes itself only once every peer it proposes has its
@@ -590,7 +592,16 @@ def _collect_round(exchange: "DeltaExchange", round_number: int, mine, expected,
     # everyone else it names; if that does not happen in time it leaves itself
     # out, which costs one contribution for one round and nothing else.
     self_included = offered
-    if offered and received:
+    if offered and gather_failed and peers:
+        # This node's own gather raised before discovering which peers are live;
+        # leave itself out rather than unilaterally proposing [self.rank] and
+        # stranding live peers if it then dies (GPU-568).
+        self_included = False
+        logger.info(
+            "Round %d: proposing without this node's own report because gathering "
+            "from peers failed.", round_number,
+        )
+    elif offered and received:
         self_included = exchange.wait_served(
             round_number, sorted(received), max(deadline, time.monotonic() + 1.0)
         )
@@ -614,7 +625,11 @@ def _collect_round(exchange: "DeltaExchange", round_number: int, mine, expected,
     missing = [r for r in members if r != exchange.rank and r not in received]
     recovery_deadline = time.monotonic() + budget
     for owner in missing:
-        holders = [decided_by] + [r for r in members if r != decided_by]
+        holders = (
+            [decided_by]
+            + [r for r in members if r != decided_by]
+            + [r for r in peers if r not in members and r != decided_by]
+        )
         recovered = exchange.recover(
             owner, round_number, expected, holders, recovery_deadline
         )

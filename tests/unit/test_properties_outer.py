@@ -326,9 +326,10 @@ def test_every_node_that_applies_a_round_applies_the_decided_set(no_waiting):
     - a node skips the outer step only when the set decided is empty;
     - and no surviving node splits: the proposer names itself only once every
       node it names holds its report, so its death loses nothing the round
-      needs (GPU-140, the kill0 run of 2026-09-21). Except when the proposer
-      had gathered nothing at all, which is the counterexample of
-      ``test_a_lone_proposer_that_dies_leaves_no_survivor_split`` below.
+      needs (GPU-140, the kill0 run of 2026-09-21). Only a total peer-to-peer
+      partition with zero served peers and no gather exception —
+      indistinguishable from all peers being dead — can leave a survivor
+      split when the proposer immediately dies.
     """
     for seed in range(cases(400)):
         rng = random.Random(seed)
@@ -342,10 +343,15 @@ def test_every_node_that_applies_a_round_applies_the_decided_set(no_waiting):
 
         context = "seed %d, order %s, %s, outcomes %s" % (seed, order, network.describe(), outcomes)
         assert members is not None, context
-        lone_proposer_died = first_dies and not network.got[order[0]]
+        lone_partition_died = (
+            first_dies
+            and not network.gather_fails[order[0]]
+            and not network.got[order[0]]
+            and not network.served[order[0]]
+        )
         for rank, outcome in outcomes.items():
             assert outcome[0] != "crash", "%s: rank %d left the round early" % (context, rank)
-            if rank in network.dead or (lone_proposer_died and outcome[0] == "split"):
+            if rank in network.dead or (lone_partition_died and outcome[0] == "split"):
                 continue
             assert outcome[0] != "split", "%s: rank %d survived and split" % (context, rank)
             if members:
@@ -354,18 +360,6 @@ def test_every_node_that_applies_a_round_applies_the_decided_set(no_waiting):
                 assert outcome == ("abandoned",), "%s: rank %d" % (context, rank)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "GPU-568 finding: a proposer that gathered nothing names itself without "
-        "waiting for anyone to take its report (_collect_round asks wait_served "
-        "only when `received` is not empty). Two nodes, every gather failing: "
-        "rank 1 decides [1], applies it and dies; rank 0 must apply [1], cannot "
-        "get rank 1's report from anyone and raises RoundSplitError, with no "
-        "live node left holding the run. Deliberate trade-off: waiting on "
-        "unreachable peers stalled node-replacement and failover rounds."
-    ),
-)
 def test_a_lone_proposer_that_dies_leaves_no_survivor_split(no_waiting):
     network = _Network(random.Random(0), 2)
     network.contribution_fails = {0: False, 1: False}
@@ -376,8 +370,8 @@ def test_a_lone_proposer_that_dies_leaves_no_survivor_split(no_waiting):
     network.served = {0: set(), 1: set()}
     network.held = {0: {0}, 1: {1}}
     outcomes, members = _play_round(network, FakeStore(), [1, 0], first_dies=True)
-    assert members == [1]
-    assert outcomes[0][0] != "split", outcomes
+    assert members == []
+    assert outcomes[0] == ("abandoned",), outcomes
 
 
 def test_the_run_starts_from_the_furthest_node_whoever_asks_first(no_waiting):
