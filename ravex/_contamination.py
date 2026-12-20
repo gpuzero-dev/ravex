@@ -33,8 +33,8 @@ an estimate of the stream, and cost a few kernels per check.
 
 **Per process.** Rank 0 logs, as for every metric, from the batches its own
 forward sees; with data parallelism the other ranks' share of the data is
-not in the sample. What has been seen restarts with each execution: a
-resumed run counts again from its resume.
+not in the sample. Seen benchmark items are carried across resumes in the
+checkpoint (``state["contamination"]``).
 """
 
 from __future__ import annotations
@@ -95,6 +95,9 @@ def _coefficients(n: int) -> List[int]:
     return out
 
 
+_COEFF_CACHE: Dict[Tuple[int, str], Any] = {}
+
+
 def ngram_hashes(ids: Any, n: int = NGRAM) -> Any:
     """The 64-bit hash of every window of ``n`` ids along the last dimension:
     ``[..., L]`` to ``[..., L - n + 1]``; empty when ``L < n``. A sum of each
@@ -105,7 +108,11 @@ def ngram_hashes(ids: Any, n: int = NGRAM) -> Any:
     ids = ids.to(torch.int64)
     if ids.shape[-1] < n:
         return ids.new_empty(ids.shape[:-1] + (0,))
-    coefficients = torch.tensor(_coefficients(n), dtype=torch.int64, device=ids.device)
+    key = (n, str(ids.device))
+    coefficients = _COEFF_CACHE.get(key)
+    if coefficients is None:
+        coefficients = torch.tensor(_coefficients(n), dtype=torch.int64, device=ids.device)
+        _COEFF_CACHE[key] = coefficients
     return (ids.unfold(-1, n, 1) * coefficients).sum(-1)
 
 
@@ -201,6 +208,7 @@ class Check:
         self.rows = rows
         self._device: Any = None
         self._seen: Any = None
+        self._pending_seen: Any = None
         self._hits: Any = None
         self._total: Any = None
 
@@ -212,9 +220,55 @@ class Check:
         self._device = device
         self.index.hashes = self.index.hashes.to(device)
         self.index.items = self.index.items.to(device)
-        self._seen = torch.zeros(self.index.count, dtype=torch.bool, device=device)
+        if self._pending_seen is not None:
+            self._seen = self._pending_seen.to(device=device, dtype=torch.bool).clone()
+            self._pending_seen = None
+        else:
+            self._seen = torch.zeros(self.index.count, dtype=torch.bool, device=device)
         self._hits = torch.zeros((), dtype=torch.int64, device=device)
         self._total = torch.zeros((), dtype=torch.int64, device=device)
+
+    def state_dict(self) -> Dict[str, Any]:
+        """Serializable snapshot of the seen-items mask (tensors + plain data)."""
+        if self._seen is not None:
+            seen = self._seen.detach().cpu().clone()
+        elif self._pending_seen is not None:
+            seen = self._pending_seen.detach().cpu().clone()
+        else:
+            return {}
+        return {
+            "format": FORMAT,
+            "tokenizer": self.index.tokenizer,
+            "n": self.index.n,
+            "count": self.index.count,
+            "seen": seen,
+        }
+
+    def load_state_dict(self, state: Dict[str, Any]) -> bool:
+        """Restore the seen-items mask if it matches this index; False otherwise."""
+        import torch
+
+        if not isinstance(state, dict) or "seen" not in state:
+            return False
+        seen = state["seen"]
+        if (
+            state.get("tokenizer") != self.index.tokenizer
+            or int(state.get("n", -1)) != self.index.n
+            or int(state.get("count", -1)) != self.index.count
+            or getattr(seen, "numel", lambda: -1)() != self.index.count
+        ):
+            logger.warning(
+                "Contamination state does not match index %s (n=%d, count=%d); restarting count",
+                self.index.tokenizer,
+                self.index.n,
+                self.index.count,
+            )
+            return False
+        if self._seen is not None:
+            self._seen.copy_(seen.to(device=self._seen.device, dtype=torch.bool))
+        else:
+            self._pending_seen = seen.detach().cpu().to(dtype=torch.bool).clone()
+        return True
 
     def observe(self, ids: Any) -> None:
         """Compare the first ``rows`` rows of a forward's token ids."""

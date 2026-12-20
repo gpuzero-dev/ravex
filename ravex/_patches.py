@@ -285,12 +285,40 @@ def _patch_scaler(patches: PatchSet, registry, torch) -> None:
 # ─── dataloaders ────────────────────────────────────────────────────
 
 
+def _is_stateful(obj: Any) -> bool:
+    """Whether ``obj`` exposes ``state_dict()`` and ``load_state_dict()``."""
+    return (
+        obj is not None
+        and callable(getattr(obj, "state_dict", None))
+        and callable(getattr(obj, "load_state_dict", None))
+    )
+
+
+def _patch_stateful_loader_iter(patches: PatchSet, loader: Any, dataloader_iter, boundary) -> None:
+    """Wrap ``__iter__`` on a stateful ``DataLoader`` subclass (e.g. ``StatefulDataLoader``)
+    that overrides ``DataLoader.__iter__``, so batch boundaries, resume-before-first-batch,
+    and ``max_steps`` still fire and unpatch cleanly on exit."""
+    cls = type(loader)
+    if cls.__iter__ is dataloader_iter or getattr(cls.__iter__, "_ravex_stateful_iter", False):
+        return
+    original = cls.__iter__
+
+    @functools.wraps(original)
+    def outer_iter(self, original=original):
+        return boundary(self, lambda: original(self))
+
+    setattr(outer_iter, "_ravex_stateful_iter", True)
+    patches.apply(cls, "__iter__", outer_iter)
+
+
 def _patch_dataloader(patches: PatchSet, registry, runtime, torch) -> None:
     dataloader_cls = torch.utils.data.DataLoader
 
     def on_init(loader, _result):
         attach_tracker(loader, getattr(runtime, "config", None))
         registry.register_dataloader(loader)
+        if _is_stateful(loader):
+            _patch_stateful_loader_iter(patches, loader, patched_iter, boundary)
         # Here rather than at install: a loader Accelerate builds means
         # Accelerate is imported by now, whenever the script imported it.
         _patch_accelerate_lookahead(patches, patched_iter, boundary)
@@ -515,7 +543,22 @@ def attach_tracker(loader, config=None) -> None:
     if getattr(loader, "_ravex_sampler", None) is not None:
         return
 
-    if isinstance(getattr(loader, "dataset", None), torch.utils.data.IterableDataset):
+    if _is_stateful(loader):
+        logger.info(
+            "DataLoader %s exposes state_dict() - dataset position will be saved and restored natively",
+            type(loader).__name__,
+        )
+        return
+
+    dataset = getattr(loader, "dataset", None)
+    if isinstance(dataset, torch.utils.data.IterableDataset):
+        if _is_stateful(dataset):
+            logger.info(
+                "DataLoader over stateful IterableDataset %s - dataset position "
+                "will be saved and restored via state_dict()",
+                type(dataset).__name__,
+            )
+            return
         # An iterable dataset has no index sampler: its position lives inside
         # the user's generator and cannot be replayed by skipping indices.
         logger.info(

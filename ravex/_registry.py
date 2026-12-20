@@ -515,7 +515,10 @@ class ObjectRegistry:
     # ─── state ──────────────────────────────────────────────────────
 
     def collect_state(
-        self, track_rng: bool = True, sharded_layout: str = "gather"
+        self,
+        track_rng: bool = True,
+        sharded_layout: str = "gather",
+        sharded_cpu_offload: bool = True,
     ) -> Dict[str, Any]:
         """Snapshot everything needed to restart this run.
 
@@ -581,7 +584,9 @@ class ObjectRegistry:
         layout = self.sharded_layout(sharded_layout)
         for key, model, optimizers in groups:
             if layout == "per_rank":
-                model_state, optimizer_state = local_sharded_state(model, optimizers)
+                model_state, optimizer_state = local_sharded_state(
+                    model, optimizers, cpu_offload=sharded_cpu_offload
+                )
             else:
                 model_state, optimizer_state = gather_sharded_state(model, optimizers)
             state["sharded"][key] = {
@@ -617,10 +622,34 @@ class ObjectRegistry:
                 dict(held) if isinstance(held, dict) else held.state_dict()
             )
 
+        from ravex._patches import _is_stateful
+
         for key, dataloader in self.keyed_dataloaders():
             tracked = getattr(dataloader, "_ravex_sampler", None)
             if tracked is not None:
                 state["dataloaders"][key] = tracked.state()
+            elif _is_stateful(dataloader):
+                try:
+                    state["dataloaders"][key] = {
+                        "_ravex_stateful": "loader",
+                        "state": dataloader.state_dict(),
+                    }
+                except Exception as exc:
+                    logger.warning(
+                        "Could not collect state_dict from dataloader %s: %s", key, exc
+                    )
+            elif _is_stateful(getattr(dataloader, "dataset", None)):
+                try:
+                    state["dataloaders"][key] = {
+                        "_ravex_stateful": "dataset",
+                        "state": dataloader.dataset.state_dict(),
+                    }
+                except Exception as exc:
+                    logger.warning(
+                        "Could not collect state_dict from dataset of dataloader %s: %s",
+                        key,
+                        exc,
+                    )
 
         if track_rng:
             state["rng"] = self.rng_for_checkpoint()
@@ -848,11 +877,35 @@ class ObjectRegistry:
             else:
                 held.load_state_dict(saved_user[key])
 
+        from ravex._patches import _is_stateful
+
         saved_dataloaders = state.get("dataloaders", {})
         for key, dataloader in self.keyed_dataloaders():
+            if key not in saved_dataloaders:
+                continue
+            saved = saved_dataloaders[key]
             tracked = getattr(dataloader, "_ravex_sampler", None)
-            if tracked is not None and key in saved_dataloaders:
-                tracked.restore(saved_dataloaders[key])
+            if isinstance(saved, dict) and saved.get("_ravex_stateful") == "loader":
+                if _is_stateful(dataloader):
+                    try:
+                        dataloader.load_state_dict(saved["state"])
+                    except Exception as exc:
+                        logger.warning(
+                            "Could not restore state_dict of dataloader %s: %s", key, exc
+                        )
+            elif isinstance(saved, dict) and saved.get("_ravex_stateful") == "dataset":
+                dataset = getattr(dataloader, "dataset", None)
+                if _is_stateful(dataset):
+                    try:
+                        dataset.load_state_dict(saved["state"])
+                    except Exception as exc:
+                        logger.warning(
+                            "Could not restore state_dict of dataset of dataloader %s: %s",
+                            key,
+                            exc,
+                        )
+            elif tracked is not None:
+                tracked.restore(saved)
 
         rng = state.get("rng")
         if isinstance(rng, dict):

@@ -18,42 +18,59 @@ ravex status
 
 ## Options
 
+Options are grouped into four tiers: **Core** (what most runs touch),
+**Distributed, preemption, and outer loop**, **Telemetry, metrics, and logging**,
+and **Advanced, storage engine, and diagnostics**. All keys remain flat in
+`ravex.yaml` and `RAVEX_*` environment variables.
+
+### Core options
+
 | Key | Env var | Default | What it does |
 |---|---|---|---|
 | `enabled` | `RAVEX_ENABLED` | `true` | Master switch. `RAVEX_ENABLED=0` disables Ravex for one run. |
 | `checkpoint_every` | `RAVEX_CHECKPOINT_EVERY` | `100` | Optimizer steps between checkpoints. Not micro-batches: with gradient accumulation, one accumulation cycle is one step. With Moonclip and `delta` on, Moonclip saves between checkpoints as often as saving costs it room to, and this is how often the store goes to the bucket, and the window the store keeps: the last this many steps and the full they stand on. See [Saves between checkpoints](#saves-between-checkpoints). |
-| `full_every` | `RAVEX_FULL_EVERY` | `0` | Moonclip with `delta` on: steps between full snapshots. Every delta is taken against the last full. `0` means `checkpoint_every`, a full once a window. |
-| `checkpoint_on_exit` | `RAVEX_CHECKPOINT_ON_EXIT` | `true` | Take a final checkpoint when the process exits normally or on SIGTERM. |
-| `resume_step` | `RAVEX_RESUME_STEP` | `null` | Come back at this step instead of the newest. A step the store does not hold stops the run and lists the ones it has; see [The run as a document](#the-run-as-a-document). |
-| `resume` | `RAVEX_RESUME` | `true` | Look for an existing checkpoint at startup. Set false to always start clean. |
 | `max_steps` | `RAVEX_MAX_STEPS` | `null` | Hard stop, in optimizer steps. See [Step budgets](#step-budgets). |
 | `backend` | `RAVEX_BACKEND` | `moonclip` | `moonclip` or `torch_save`; another name is reported and read as `moonclip`. Falls back to `torch_save` if Moonclip is missing, or will not open a store that is still empty; on a store with checkpoints in it the run stops. |
-| `delta` | `RAVEX_DELTA` | `true` | Moonclip only: Moonclip saves between checkpoints as often as saving costs it room to, deltas while they pay. Off, a full every `checkpoint_every`. See [Saves between checkpoints](#saves-between-checkpoints). |
-| `keep_base_in_memory` | `RAVEX_KEEP_BASE_IN_MEMORY` | `true` | Moonclip only: keep the last full snapshot's bytes resident so the next delta does not have to read them back. Costs a copy of the saved state. See [The write path](#the-write-path). |
-| `async_save` | `RAVEX_ASYNC_SAVE` | `true` | Moonclip only: write in the background. Off, the loop stops until the checkpoint is durable. Diagnostic; see [The write path](#the-write-path). |
-| `compression` | `RAVEX_COMPRESSION` | `zstd` | `zstd` or `none`. |
-| `save_dtype` | `RAVEX_SAVE_DTYPE` | `null` | Moonclip only: what precision each part of the checkpoint is stored at. A dtype for everything, or a mapping of component to dtype. See [Precision per component](#precision-per-component). |
-| `compression_level` | `RAVEX_COMPRESSION_LEVEL` | `3` | zstd level. |
+| `storage` | `RAVEX_STORAGE_*` | `local` (`./checkpoints`) | Where checkpoints go (`local`, `s3`, or `r2`). |
 | `keep_last` | `RAVEX_KEEP_LAST` | `5` | Checkpoints to retain. Older ones are deleted. With Moonclip and `delta` on, where `checkpoint_every` is the window, the most a window may hold instead, in fulls' worth of bytes. |
+| `resume` | `RAVEX_RESUME` | `true` | Look for an existing checkpoint at startup. Set false to always start clean. |
+| `checkpoint_on_exit` | `RAVEX_CHECKPOINT_ON_EXIT` | `true` | Take a final checkpoint when the process exits normally or on SIGTERM. |
+
+### Distributed, preemption, and outer loop
+
+| Key | Env var | Default | What it does |
+|---|---|---|---|
 | `sharded_checkpoints` | `RAVEX_SHARDED_CHECKPOINTS` | `gather` | How FSDP state is written: `gather` or `per_rank`. See [Sharded models](#sharded-models). |
+| `sharded_cpu_offload` | `RAVEX_SHARDED_CPU_OFFLOAD` | `null` (`auto`) | Whether FSDP `per_rank` calls `get_state_dict(..., cpu_offload=True)`. `auto` leaves shards on device for Moonclip's pinned staging and uses `cpu_offload=True` for `torch_save`. |
 | `reshard_on_resume` | `RAVEX_RESHARD_ON_RESUME` | `false` | Resume a `per_rank` checkpoint at a different world size, rebuilding each shard from the old ones. See [Resuming onto a different number of ranks](#resuming-onto-a-different-number-of-ranks). |
-| `convert_foreign` | `RAVEX_CONVERT_FOREIGN` | `false` | Resume from a checkpoint another framework wrote — DeepSpeed ZeRO, or a torch distributed checkpoint (which is what Megatron-core writes). See [Resuming from another framework's checkpoint](#resuming-from-another-frameworks-checkpoint). |
 | `replicate_every` | `RAVEX_REPLICATE_EVERY` | `10` | Checkpoints between copies of each rank's store to a peer on another machine. Only ever used when the storage turns out to be neither remote nor shared. `0` turns it off. See [More than one machine](#more-than-one-machine). |
-| `track_dataloaders` | `RAVEX_TRACK_DATALOADERS` | `true` | Track and restore the dataset position. |
-| `track_rng` | `RAVEX_TRACK_RNG` | `true` | Save and restore torch / CUDA / Python / NumPy RNG state. |
+| `replication_transport` | `RAVEX_REPLICATION_TRANSPORT` | `auto` | How replica bytes travel between ranks: `sockets`, `collectives`, or `auto`. |
+| `agreement_transport` | `RAVEX_AGREEMENT_TRANSPORT` | `auto` | Where ranks agree on small values: `store`, `collectives`, or `auto`. |
 | `handle_sigterm` | `RAVEX_HANDLE_SIGTERM` | `true` | On SIGTERM — the signal a preempted spot instance receives, and what `scancel`, `docker stop` and `timeout` send — stop at the next iteration, write a final checkpoint and exit with status 143. Only installed if nothing else has claimed the signal, and removed when the run ends. See [SIGTERM on one machine](#sigterm-on-one-machine). |
 | `emergency_coordination` | `RAVEX_EMERGENCY_COORDINATION` | `true` | For sharded models split across more than one machine only: wait for every rank to notice a SIGTERM before attempting the collective save FSDP checkpointing needs. No effect on a replicated (DDP) job or a single machine. See [Emergency checkpoint on preemption](#emergency-checkpoint-on-preemption-sharded-models). |
 | `emergency_check_every` | `RAVEX_EMERGENCY_CHECK_EVERY` | `1` | Optimizer steps between checks for a SIGTERM on any rank. Only spent when `emergency_coordination` is active for this run (sharded, multi-machine). |
 | `emergency_timeout` | `RAVEX_EMERGENCY_TIMEOUT` | `20` | Seconds before the SIGTERM-detection channel gives up, if the rank that raised it disappears before the others get there. Isolated from the main process group's own timeout — see the section below. |
 | `emergency_transport` | `RAVEX_EMERGENCY_TRANSPORT` | `auto` | How the ranks learn one of them was preempted: `store` announces the step everybody saves at on the rendezvous store, `collectives` asks with an `all_reduce` every step, `auto` takes the store where there is one. See [What a step of a run nobody preempts pays for this](#what-a-step-of-a-run-nobody-preempts-pays-for-this). |
 | `preemption_notice` | `RAVEX_PREEMPTION_NOTICE` | unset | Seconds from SIGTERM to SIGKILL on the provider. When the last checkpoint cost more than this, a preempted rank does not attempt the coordinated save and flushes the last periodic one instead. See [When the save cannot fit the notice](#when-the-save-cannot-fit-the-notice). |
-| `fallback_on_error` | `RAVEX_FALLBACK_ON_ERROR` | `true` | On an unexpected error, log it and let training continue; the checkpoint is retried at the next one. Set `false` to raise instead. |
-| `log_file` | `RAVEX_LOG_FILE` | `null` | Log destination. Unset means stderr, WARNING and above only. |
-| `log_level` | `RAVEX_LOG_LEVEL` | `INFO` | |
-| `announce` | `RAVEX_ANNOUNCE` | `true` | One line on stderr from rank 0, whatever the log level: where the first checkpoint went, and on a restart the step it resumed or forked from and where it will stop. `false` silences them. Nothing is sent anywhere. |
-| `run_id` | `RAVEX_RUN_ID` | `null` | Recorded in checkpoint metadata, and the run's id in `run.json` when the store is new; also used as the storage prefix when none is set. See [The run as a document](#the-run-as-a-document). |
-| `name` | `RAVEX_NAME` | `null` | What a person calls this run, written into `run.json`. Unlike `run_id` it may repeat between experiments. Defaults to the store directory's name. |
-| `audit_log` | `RAVEX_AUDIT_LOG` | `false` | Append one hash-chained entry per durable checkpoint to `audit.jsonl` in the store: step, content fingerprint, config digest. See [Audit trail](#audit-trail). |
+| `outer_loop` | `RAVEX_OUTER_LOOP` | `false` | Train across distant nodes exchanging parameter deltas every `outer_inner_steps` instead of gradients every step. |
+| `outer_inner_steps` | `RAVEX_OUTER_INNER_STEPS` | `500` | Local optimizer steps per outer round (`auto` enables `outer_auto_steps`). |
+| `outer_auto_steps` | `RAVEX_OUTER_AUTO_STEPS` | `false` | Adjust `outer_inner_steps` toward the target `outer_network_share`. |
+| `outer_network_share` | `RAVEX_OUTER_NETWORK_SHARE` | `null` | Target share of round time spent waiting for the network (default `0.25` blocking, `0.0` overlapped). |
+| `outer_min_inner_steps` / `outer_max_inner_steps` | `RAVEX_OUTER_MIN_INNER_STEPS` / `RAVEX_OUTER_MAX_INNER_STEPS` | `32` / `2000` | Bounds for `outer_auto_steps`. |
+| `outer_min_rounds` | `RAVEX_OUTER_MIN_ROUNDS` | `5` | Minimum rounds left in a run with `max_steps` when `outer_auto_steps` chooses `H`. |
+| `outer_round_seconds` | `RAVEX_OUTER_ROUND_SECONDS` | `0.0` | Close rounds by wall clock as well as step count (`0` disables). |
+| `outer_lr` / `outer_momentum` / `outer_momentum_warmup` | `RAVEX_OUTER_LR` / `RAVEX_OUTER_MOMENTUM` / `RAVEX_OUTER_MOMENTUM_WARMUP` | `0.7` / `0.7` / `0` | Outer Nesterov optimizer hyperparameters. |
+| `outer_combine` | `RAVEX_OUTER_COMBINE` | `mean` | Delta combination mode: `mean`, `normalized`, or `step_weighted`. |
+| `outer_deadline` | `RAVEX_OUTER_DEADLINE` | `900` | Seconds to wait for peers' reports before closing the round without them. |
+| `outer_save_dtype` / `outer_error_feedback` | `RAVEX_OUTER_SAVE_DTYPE` / `RAVEX_OUTER_ERROR_FEEDBACK` | `null` / `false` | Compress outer deltas (`bf16`, `fp8`, `fp8_block`, `fp4_block`) and carry quantization residual to the next round. |
+| `outer_overlap` | `RAVEX_OUTER_OVERLAP` | `false` | Keep training while round deltas travel in the background. |
+| `outer_root` | `RAVEX_OUTER_ROOT` | `null` | Directory for round report staging (default `<storage.path>.rounds`). |
+| `outer_rendezvous` / `outer_member` / `outer_job` / `outer_min_nodes` / `outer_region` | `RAVEX_RENDEZVOUS` / `RAVEX_OUTER_MEMBER` / `RAVEX_OUTER_JOB` / `RAVEX_OUTER_MIN_NODES` / `RAVEX_OUTER_REGION` | `null` / `null` / `default` / `2` / `null` | Standalone rendezvous addresses, member slot, job name, starting node count, and region label. |
+
+### Telemetry, metrics, and logging
+
+| Key | Env var | Default | What it does |
+|---|---|---|---|
 | `metrics` | `RAVEX_METRICS` | `true` | Write what `ravex.log_metrics` is given, and the metrics Ravex takes on its own, to `metrics/` in the store. See [Metrics](#metrics). |
 | `metrics_every` | `RAVEX_METRICS_EVERY` | `10` | Steps between two records of the automatic step metrics: learning rate per param group, time per step, and the gradient norm. |
 | `training_metrics` | `RAVEX_TRAINING_METRICS` | `true` | Take the gradient norm and the parameter histograms on Ravex's own, from the parameters the optimizer steps. `false` leaves the learning rate and time per step. See [Metrics](#metrics). |
@@ -64,6 +81,33 @@ ravex status
 | `contamination_every` | `RAVEX_CONTAMINATION_EVERY` | `10` | Steps between two samples of a training forward's token ids for that check. |
 | `contamination_rows` | `RAVEX_CONTAMINATION_ROWS` | `8` | How many rows of the batch each sample reads. |
 | `metrics_chunk_every` | `RAVEX_METRICS_CHUNK_EVERY` | `15` | Seconds between two metric chunks: how late a reader of the bucket sees a value, and the most a crash loses. See [Metrics](#metrics). |
+| `metrics_endpoint` / `metrics_token` | `RAVEX_METRICS_ENDPOINT` / `RAVEX_METRICS_TOKEN` | `null` / `null` | Hosted backend endpoint and bearer token for shipping runs and metrics. |
+| `audit_log` | `RAVEX_AUDIT_LOG` | `false` | Append one hash-chained entry per durable checkpoint to `audit.jsonl` in the store: step, content fingerprint, config digest. See [Audit trail](#audit-trail). |
+| `run_id` | `RAVEX_RUN_ID` | `null` | Recorded in checkpoint metadata, and the run's id in `run.json` when the store is new; also used as the storage prefix when none is set. See [The run as a document](#the-run-as-a-document). |
+| `name` | `RAVEX_NAME` | `null` | What a person calls this run, written into `run.json`. Unlike `run_id` it may repeat between experiments. Defaults to the store directory's name. |
+| `announce` | `RAVEX_ANNOUNCE` | `true` | One line on stderr from rank 0, whatever the log level: where the first checkpoint went, and on a restart the step it resumed or forked from and where it will stop. `false` silences them. Nothing is sent anywhere. |
+| `log_file` | `RAVEX_LOG_FILE` | `null` | Log destination. Unset means stderr, WARNING and above only. |
+| `log_level` | `RAVEX_LOG_LEVEL` | `INFO` | |
+
+### Advanced, storage engine, and diagnostics
+
+| Key | Env var | Default | What it does |
+|---|---|---|---|
+| `full_every` | `RAVEX_FULL_EVERY` | `0` | Moonclip with `delta` on: steps between full snapshots. Every delta is taken against the last full. `0` means `checkpoint_every`, a full once a window. |
+| `resume_step` | `RAVEX_RESUME_STEP` | `null` | Come back at this step instead of the newest. A step the store does not hold stops the run and lists the ones it has; see [The run as a document](#the-run-as-a-document). |
+| `require_resume` | `RAVEX_REQUIRE_RESUME` | `false` | Stop instead of starting from step 0 when no checkpoint is found or the model no longer fits. |
+| `fork_from` / `fork_step` | `RAVEX_FORK_FROM` / `RAVEX_FORK_STEP` | `null` / `null` | Start a new run from another run's store (local or `s3://`) and optional step. |
+| `keep_hyperparameters` | `RAVEX_KEEP_HYPERPARAMETERS` | `false` | Keep the script's current hyperparameters on resume instead of restoring the checkpoint's. |
+| `delta` | `RAVEX_DELTA` | `true` | Moonclip only: Moonclip saves between checkpoints as often as saving costs it room to, deltas while they pay. Off, a full every `checkpoint_every`. See [Saves between checkpoints](#saves-between-checkpoints). |
+| `compression` | `RAVEX_COMPRESSION` | `zstd` | `zstd` or `none`. |
+| `compression_level` | `RAVEX_COMPRESSION_LEVEL` | `3` | zstd level. |
+| `save_dtype` | `RAVEX_SAVE_DTYPE` | `null` | Moonclip only: what precision each part of the checkpoint is stored at. A dtype for everything, or a mapping of component to dtype. See [Precision per component](#precision-per-component). |
+| `keep_base_in_memory` | `RAVEX_KEEP_BASE_IN_MEMORY` | `true` | Moonclip only: keep the last full snapshot's bytes resident so the next delta does not have to read them back. Costs a copy of the saved state. See [The write path](#the-write-path). |
+| `async_save` | `RAVEX_ASYNC_SAVE` | `true` | Moonclip only: write in the background. Off, the loop stops until the checkpoint is durable. Diagnostic; see [The write path](#the-write-path). |
+| `convert_foreign` | `RAVEX_CONVERT_FOREIGN` | `false` | Resume from a checkpoint another framework wrote — DeepSpeed ZeRO, or a torch distributed checkpoint (which is what Megatron-core writes). See [Resuming from another framework's checkpoint](#resuming-from-another-frameworks-checkpoint). |
+| `track_dataloaders` | `RAVEX_TRACK_DATALOADERS` | `true` | Track and restore the dataset position. |
+| `track_rng` | `RAVEX_TRACK_RNG` | `true` | Save and restore torch / CUDA / Python / NumPy RNG state. |
+| `fallback_on_error` | `RAVEX_FALLBACK_ON_ERROR` | `true` | On an unexpected error, log it and let training continue; the checkpoint is retried at the next one. Set `false` to raise instead. |
 | `frameworks.auto_detect` | — | `true` | Whether to identify the training framework in use. File only: there is no environment variable for it. |
 
 ### Sharded models
@@ -100,8 +144,10 @@ point. Under `gather` torch does that copy itself, into pageable memory, before
 Moonclip is handed anything; left on the device it goes through Moonclip's
 pinned staging instead (9.4× on the transfer, measured separately).
 
-Ravex uses the middle row today: shards are taken with `cpu_offload=True`. The
-bottom row is what the plumbing allows, not what it does.
+With Moonclip (the default) and `sharded_cpu_offload: null` (`auto`),
+`per_rank` keeps shards on device so Moonclip's pinned staging performs the
+transfer; `torch_save`, or `sharded_cpu_offload: true`, uses PyTorch's
+`cpu_offload=True`.
 
 What you give up is the resharding — unless you ask for it back. Per-rank
 shards are cut for one topology and compose into nothing on another, so by

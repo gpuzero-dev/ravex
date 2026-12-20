@@ -265,7 +265,9 @@ Python 3.11 and later, each for as long as CPython supports it.
   rank 0's and says so. Kernels that are not deterministic by themselves
   (atomics, autotuning) differ between any two runs, resumed or not.
 - An `IterableDataset` has no index sampler, so its position cannot be
-  replayed; everything else is still restored.
+  replayed unless the loader (e.g. `torchdata.stateful_dataloader.StatefulDataLoader`)
+  or dataset exposes `state_dict()` and `load_state_dict()`, in which case Ravex
+  saves and restores it natively; otherwise everything else is still restored.
 - A sharded model gets no final checkpoint at exit, since collecting one is a
   collective and ranks stop being in lockstep at shutdown; the newest
   checkpoint is the last periodic one.

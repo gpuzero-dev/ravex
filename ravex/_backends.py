@@ -54,6 +54,9 @@ class CheckpointBackend(ABC):
     #: checkpoints is a delta against the last full: anywhere else it would be
     #: a full state dict written at every step.
     saves_every_step = False
+    #: Whether this backend prefers tensors left on device (e.g. CUDA) so it
+    #: can perform its own pinned device-to-host staging.
+    prefers_device_tensors = False
 
     @abstractmethod
     def save(
@@ -345,6 +348,8 @@ def check_moonclip_version(moonclip=None) -> None:
 
 class MoonclipBackend(CheckpointBackend):
     """Default backend, built on the Moonclip checkpoint engine."""
+
+    prefers_device_tensors = True
 
     def __init__(self, config):
         import moonclip

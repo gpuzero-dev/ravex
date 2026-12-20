@@ -60,19 +60,25 @@ class TestPeaks:
     @pytest.mark.parametrize("name, bf16", [
         ("NVIDIA H100 80GB HBM3", 989.4),
         ("NVIDIA H100 PCIe", 756.5),
+        ("NVIDIA B200", 2250.0),
         ("NVIDIA A100-SXM4-80GB", 312.0),
         ("NVIDIA A100 80GB PCIe", 312.0),
         ("NVIDIA A10", 125.0),
         ("NVIDIA L4", 121.0),
         ("NVIDIA L40S", 362.1),
+        ("NVIDIA L40", 181.1),
+        ("NVIDIA RTX 6000 Ada Generation", 364.2),
+        ("NVIDIA GeForce RTX 5090", 209.5),
+        ("NVIDIA GeForce RTX 5060 Ti", 47.4),
         ("NVIDIA GeForce RTX 4090", 165.2),
         ("NVIDIA RTX A6000", 154.8),
+        ("AMD Instinct MI325X", 1307.4),
         ("AMD Instinct MI300X", 1307.4),
     ])
     def test_a_known_gpu(self, name, bf16):
         assert peaks_for(name)["bf16"] == bf16
 
-    @pytest.mark.parametrize("name", ["NVIDIA H100 NVL", "Tesla T4", "", None, "NVIDIA A10G", "NVIDIA RTX 6000 Ada Generation"])
+    @pytest.mark.parametrize("name", ["NVIDIA H100 NVL", "Tesla T4", "", None, "NVIDIA A10G"])
     def test_an_unknown_gpu_has_no_peak_rather_than_a_guess(self, name):
         assert peaks_for(name) is None
 

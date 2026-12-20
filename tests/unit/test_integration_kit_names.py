@@ -131,7 +131,7 @@ def test_the_kit_reads_the_round_line_the_runtime_writes():
     kit would have reported the decision time as ``apply_seconds``. Read from
     both sources, so neither has to be imported.
     """
-    runtime = ast.parse((KIT.parent / "ravex" / "_runtime.py").read_text(encoding="utf-8"))
+    runtime = ast.parse((KIT.parent / "ravex" / "_outer_controller.py").read_text(encoding="utf-8"))
     kit = ast.parse((KIT / "two-machines" / "remote" / "outer_run.py").read_text(encoding="utf-8"))
 
     template = None

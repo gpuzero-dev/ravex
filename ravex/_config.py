@@ -449,6 +449,12 @@ class RavexConfig:
     # number of GPUs is not something to acquire by upgrading.
     sharded_checkpoints: str = "gather"
 
+    # Whether FSDP `per_rank` calls `get_state_dict(..., cpu_offload=True)`.
+    # `None` (default / auto) leaves shards on device when the backend supports
+    # pinned device-to-host staging (`MoonclipBackend.prefers_device_tensors`),
+    # and falls back to `cpu_offload=True` for `torch_save`.
+    sharded_cpu_offload: Optional[bool] = None
+
     # Resume a ``per_rank`` checkpoint onto a different number of ranks,
     # stitching each new shard out of the old ones.
     #
@@ -1023,6 +1029,12 @@ class RavexConfig:
             self.async_save = _as_bool(value, self.async_save)
         if (value := get("SHARDED_CHECKPOINTS")) is not None:
             self.sharded_checkpoints = value
+        if (value := get("SHARDED_CPU_OFFLOAD")) is not None:
+            lowered = value.strip().lower()
+            if lowered in ("", "auto", "none", "null"):
+                self.sharded_cpu_offload = None
+            else:
+                self.sharded_cpu_offload = _as_bool(value, self.sharded_cpu_offload)
         if (value := get("RESHARD_ON_RESUME")) is not None:
             self.reshard_on_resume = _as_bool(value, self.reshard_on_resume)
         if (value := get("CONVERT_FOREIGN")) is not None:
@@ -1231,10 +1243,14 @@ class RavexConfig:
 
         # The same for every field declared `float` (`outer_round_seconds: x`
         # raised TypeError from `_normalize`, GPU-568).
+        import math
+
         for name in (f.name for f in fields(self) if f.type == "float"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 coerced = _as_float(value, getattr(defaults, name))
+                if isinstance(coerced, float) and not math.isfinite(coerced):
+                    coerced = getattr(defaults, name)
                 self.problems.append(f"{name}={value!r} is not a number; using {coerced}")
                 setattr(self, name, coerced)
 
@@ -1265,6 +1281,15 @@ class RavexConfig:
             self.fork_step = coerced
         if self.fork_from is not None:
             self.fork_from = str(self.fork_from) or None
+        if self.sharded_cpu_offload is not None:
+            if isinstance(self.sharded_cpu_offload, str) and self.sharded_cpu_offload.strip().lower() in ("", "auto", "none", "null"):
+                self.sharded_cpu_offload = None
+            elif not isinstance(self.sharded_cpu_offload, bool):
+                coerced = _as_bool(self.sharded_cpu_offload, False)
+                self.problems.append(
+                    f"sharded_cpu_offload={self.sharded_cpu_offload!r} is not true/false/auto; using {coerced}"
+                )
+                self.sharded_cpu_offload = coerced
         if self.fork_from and self.resume_step is not None:
             # Two different answers to "where does this run start". A fork
             # that has checkpoints of its own resumes from them anyway.
@@ -1689,3 +1714,96 @@ class RavexConfig:
             f"keep_last={self.keep_last} "
             f"config={self.source or '<defaults>'}"
         )
+
+
+#: User-facing options grouped by tier so docs and tooling can present the
+#: essential knobs separately from distributed, telemetry, and diagnostic ones.
+#: Internal bookkeeping fields (`source`, `problems`, `declared_save_dtype`) are
+#: deliberately excluded.
+CONFIG_TIERS: Dict[str, Tuple[str, ...]] = {
+    "core": (
+        "enabled",
+        "checkpoint_every",
+        "max_steps",
+        "backend",
+        "storage",
+        "keep_last",
+        "resume",
+        "checkpoint_on_exit",
+    ),
+    "distributed": (
+        "sharded_checkpoints",
+        "sharded_cpu_offload",
+        "reshard_on_resume",
+        "replicate_every",
+        "replication_transport",
+        "agreement_transport",
+        "handle_sigterm",
+        "emergency_coordination",
+        "emergency_check_every",
+        "emergency_timeout",
+        "emergency_transport",
+        "preemption_notice",
+        "outer_loop",
+        "outer_inner_steps",
+        "outer_auto_steps",
+        "outer_network_share",
+        "outer_min_inner_steps",
+        "outer_max_inner_steps",
+        "outer_min_rounds",
+        "outer_round_seconds",
+        "outer_lr",
+        "outer_momentum",
+        "outer_momentum_warmup",
+        "outer_combine",
+        "outer_deadline",
+        "outer_save_dtype",
+        "outer_error_feedback",
+        "outer_overlap",
+        "outer_root",
+        "outer_rendezvous",
+        "outer_member",
+        "outer_job",
+        "outer_min_nodes",
+        "outer_region",
+    ),
+    "telemetry": (
+        "metrics",
+        "metrics_every",
+        "training_metrics",
+        "histograms_every",
+        "system_metrics_every",
+        "price_per_hour",
+        "contamination_index",
+        "contamination_every",
+        "contamination_rows",
+        "metrics_chunk_every",
+        "metrics_endpoint",
+        "metrics_token",
+        "audit_log",
+        "run_id",
+        "name",
+        "announce",
+        "log_file",
+        "log_level",
+    ),
+    "advanced": (
+        "full_every",
+        "resume_step",
+        "require_resume",
+        "fork_from",
+        "fork_step",
+        "keep_hyperparameters",
+        "delta",
+        "compression",
+        "compression_level",
+        "save_dtype",
+        "keep_base_in_memory",
+        "async_save",
+        "convert_foreign",
+        "track_dataloaders",
+        "track_rng",
+        "fallback_on_error",
+        "framework_auto_detect",
+    ),
+}

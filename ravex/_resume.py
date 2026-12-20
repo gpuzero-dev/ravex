@@ -288,6 +288,8 @@ class ResumeManager:
         #: class has no idea which framework is running and should not grow
         #: one. See :meth:`RavexRuntime._restore_extra_state`.
         self.restored_extra: Optional[Dict[str, Any]] = None
+        #: Seen-items contamination state from the checkpoint, if any.
+        self.restored_contamination: Optional[Dict[str, Any]] = None
         #: A fork's outer loop state, read from its parent's store
         #: (:meth:`ravex._dist.outer.OuterLoop.state_dict`), and the step it
         #: was saved at, or None: for the runtime to load once it builds the
@@ -1351,6 +1353,7 @@ class ResumeManager:
         # non-sharded halves come from one old rank's snapshot, so this arrives
         # on that path too.
         self.restored_extra = state.get("extra")
+        self.restored_contamination = state.get("contamination")
 
         sharded = len(state.get("sharded", {}))
         logger.info(
