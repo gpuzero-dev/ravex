@@ -590,10 +590,9 @@ def _collect_round(exchange: "DeltaExchange", round_number: int, mine, expected,
     # everyone else it names; if that does not happen in time it leaves itself
     # out, which costs one contribution for one round and nothing else.
     self_included = offered
-    if offered and (received or peers):
-        target_peers = sorted(received) if received else sorted(peers)
+    if offered and received:
         self_included = exchange.wait_served(
-            round_number, target_peers, max(deadline, time.monotonic() + 1.0)
+            round_number, sorted(received), max(deadline, time.monotonic() + 1.0)
         )
         if not self_included:
             logger.info(

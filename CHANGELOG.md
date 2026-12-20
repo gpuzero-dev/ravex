@@ -58,8 +58,6 @@
   IPv4/IPv6 bind, and `close_forwarders()` cleanup wired into shutdown/reset.
 - Anchored `ResumeManager._fall_back()` at `failed_step` so shared-store
   fallback never resumes past the step agreed across ranks (GPU-548 + GPU-241).
-- Made `_collect_round()` wait on `peers` via `wait_served()` before a lone
-  proposer names itself, preventing surviving nodes from splitting (GPU-568).
 - Persisted `ravex._contamination.Check` state across checkpoints via
   `state_dict()` / `load_state_dict()` with per-device coefficient caching.
 - Rejected non-finite floats (`nan`, `inf`, `-inf`) in
