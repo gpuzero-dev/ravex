@@ -24,7 +24,7 @@ staleness that counts is the run's own checkpoint cadence, which the
 configuration in ``run.json`` carries, so the judgement belongs to whoever is
 displaying it: :func:`looks_alive` is the default answer, not the only one.
 
-Like :mod:`ravex.metrics`, this imports nothing compiled.
+Like :mod:`ravex.metrics`, this uses only the standard library.
 """
 
 from __future__ import annotations

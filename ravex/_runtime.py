@@ -5256,6 +5256,13 @@ class RavexRuntime:
                     leave(self.store_for_joins, int(self._outer.node), self._outer.round_number)
                 except Exception as exc:
                     logger.debug("Could not say this node has left: %s", exc)
+            if self.store_for_joins is not None:
+                try:
+                    from ravex._dist import rendezvous
+
+                    rendezvous.close_forwarders()
+                except Exception as exc:
+                    logger.debug("Could not close rendezvous forwarders: %s", exc)
             logger.info("Ravex shutdown complete at step %d", self.registry.step_count)
         except Exception as exc:
             logger.warning("Shutdown error: %s", exc)
@@ -5322,6 +5329,11 @@ def reset_runtime() -> None:
                     _runtime._metrics = None
             except Exception:
                 pass
+            if "ravex._dist.rendezvous" in sys.modules:
+                try:
+                    sys.modules["ravex._dist.rendezvous"].close_forwarders()
+                except Exception:
+                    pass
             import torch
 
             if hasattr(torch.nn.Module, "_ravex_patched"):

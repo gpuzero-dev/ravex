@@ -171,7 +171,7 @@ def _rendezvous(args) -> int:
     """Hold the store outer-loop nodes meet at, until interrupted (GPU-129)."""
     import time
 
-    from ravex._dist import rendezvous
+    from ravex._dist import rendezvous, tls
 
     try:
         server = rendezvous.serve(args.host, args.port)
@@ -187,14 +187,26 @@ def _rendezvous(args) -> int:
         f"and port {args.port}.",
         flush=True,
     )
-    if rendezvous.job_token() is not None:
+    tls_on = tls.server_enabled()
+    if tls_on:
+        mode = "mutual TLS" if os.environ.get(tls.CA_ENV, "").strip() else "TLS"
         print(
-            f"Gated by {rendezvous.TOKEN_ENV}: only nodes started with the same "
-            "one get in. Jobs on this server share it, so run one server per "
-            "run unless its jobs trust each other.",
+            f"{mode} enabled ({tls.CERT_ENV}): connections are encrypted in transit.",
             flush=True,
         )
-    else:
+    if rendezvous.job_token() is not None:
+        encryption_note = (
+            ""
+            if tls_on
+            else f" Traffic is authenticated but unencrypted unless {tls.CERT_ENV} is set."
+        )
+        print(
+            f"Gated by {rendezvous.TOKEN_ENV}: only nodes started with the same "
+            f"one get in. Jobs on this server share it, so run one server per "
+            f"run unless its jobs trust each other.{encryption_note}",
+            flush=True,
+        )
+    elif not tls_on:
         print(
             f"No authentication: {rendezvous.TOKEN_ENV} is not set, so whoever "
             "reaches this port can take a number, write any key and read the "

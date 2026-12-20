@@ -16,10 +16,10 @@ description = "Transparent checkpoint and resume for PyTorch training, with no c
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
-authors = [{ name = "JHNMACHINE" }]
+authors = [{ name = "GPU Zero" }]
 keywords = ["pytorch", "checkpoint", "training", "resume", "mlops", "preemption"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
@@ -176,3 +176,10 @@ markers = [
     "own_interpreter: a unit test that starts a fresh Python to check what an import pulls in",
 ]
 filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E9", "F"]

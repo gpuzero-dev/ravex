@@ -20,6 +20,8 @@ on:
     # before the tag (GPU-443), and a second run of the same commit beside it
     # would gate nothing.
     branches: [main]
+  pull_request:
+    branches: [main]
   # Run it by hand, without inventing a commit to trigger it. The need showed up
   # the first time this repository had Actions switched on after the pushes had
   # already happened: main was untested and there was no event left to replay.
@@ -50,6 +52,39 @@ permissions:
 # in November 2026, and never under ten minutes, because a job that takes one
 # can take three on a slow mirror without anything being wrong.
 jobs:
+  # Fast static check for syntax errors, undefined names, and unused
+  # imports/variables across the package (`pyproject.toml` [tool.ruff]).
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: python:3.12-bookworm@sha256:4209fae09a3e20afd863e528bfddc235da5fd5977983e1996cd54cc9a72e6267
+    steps:
+      - name: Install git
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run ruff
+        run: |
+          set -eu
+          pip install --quiet "ruff==0.11.13"
+          ruff check ravex
+
+      - name: Stop the whole run
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          MATRIX: ${{ matrix && toJSON(matrix) || '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            // The cancel marks this job cancelled too: the error says which one failed.
+            core.error(`${context.job} ${process.env.MATRIX} failed: the rest of the run is cancelled`);
+            await github.rest.actions.cancelWorkflowRun({ ...context.repo, run_id: context.runId });
+
   # The engine on every interpreter we claim to support. No Moonclip here:
   # `tests/unit/test_backends.py` skips the Moonclip cases when it is absent, so
   # this job covers the runtime, the patches, the sampler and the torch_save
@@ -141,7 +176,7 @@ jobs:
           pip install --quiet -e . pytest pyarrow
           pytest tests/unit -v
       - name: Stop the whole run
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           MATRIX: ${{ matrix && toJSON(matrix) || '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -157,6 +192,7 @@ jobs:
   # has the GIL, and no official image has 3.14t, so uv fetches the
   # interpreter instead of the image providing it.
   unit-free-threaded:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container:
@@ -194,7 +230,7 @@ jobs:
           python -c "import sys, ravex; assert not sys._is_gil_enabled(), 'importing ravex re-enabled the GIL'"
           pytest tests/unit -v
       - name: Stop the whole run
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           MATRIX: ${{ matrix && toJSON(matrix) || '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -217,6 +253,7 @@ jobs:
   # that falls off, an election - does not turn red the job that says whether
   # the logic holds. The setup is the same for both, and so is its cost.
   moonclip-backend:
+    if: github.event_name != 'pull_request'
     name: moonclip-backend (${{ matrix.suite }})
     runs-on: ubuntu-latest
     strategy:
@@ -334,7 +371,7 @@ jobs:
           # one.
           OMP_NUM_THREADS=1 pytest tests/${{ matrix.suite }} -v -n 4 --dist loadfile
       - name: Stop the whole run
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           MATRIX: ${{ matrix && toJSON(matrix) || '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -350,6 +387,7 @@ jobs:
   # atexit hook runs, which is the one thing the decorator cannot promise.
   # Mirrors integration/Dockerfile — keep the two in step.
   integration:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -392,7 +430,7 @@ jobs:
         # transformers, accelerate and lightning — it has its own job below.
         run: pytest integration -v --tb=short --ignore=integration/test_frameworks.py
       - name: Stop the whole run
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           MATRIX: ${{ matrix && toJSON(matrix) || '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -411,6 +449,7 @@ jobs:
   # `test_frameworks.py` is the only file in the suite that imports them. The
   # job above no longer pays for them at all, and this one runs a single file.
   integration-frameworks:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -443,7 +482,7 @@ jobs:
       - name: Framework integration suite
         run: pytest integration/test_frameworks.py -v --tb=short
       - name: Stop the whole run
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           MATRIX: ${{ matrix && toJSON(matrix) || '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -462,6 +501,7 @@ jobs:
   # installed ravex 0.0.4. The suites above import the checkout and never
   # caught either.
   first-run:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -501,7 +541,7 @@ jobs:
         # checkout's `ravex/` ahead of the installed wheel.
         run: OMP_NUM_THREADS=1 pytest tests/distributed/test_examples.py -v
       - name: Stop the whole run
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           MATRIX: ${{ matrix && toJSON(matrix) || '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -515,6 +555,7 @@ jobs:
   # old release that has none of the README: every release that claimed 3.9 is
   # yanked, and this holds PyPI to it (GPU-296, GPU-367).
   first-run-310:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container:
@@ -530,7 +571,7 @@ jobs:
           cat err.txt
           grep -q "No matching distribution found for ravex" err.txt
       - name: Stop the whole run
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           MATRIX: ${{ matrix && toJSON(matrix) || '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

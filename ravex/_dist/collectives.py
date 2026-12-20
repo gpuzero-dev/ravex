@@ -557,11 +557,6 @@ def is_sharded(model) -> bool:
     ordinary ``state_dict()`` yields this rank's shard, which is useless on its
     own.
     """
-    try:
-        import torch
-    except Exception:  # pragma: no cover - defensive
-        return False
-
     # FSDP2 / any DTensor-parameterised module.
     try:
         from torch.distributed.tensor import DTensor

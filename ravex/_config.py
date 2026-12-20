@@ -374,7 +374,7 @@ class RavexConfig:
     #: ``"collectives"``, or ``"auto"``.
     #:
     #: Sockets are Ravex's own TCP connections between neighbouring ranks,
-    #: framed and driven by the Rust core, and ``auto`` prefers them whenever
+    #: framed by :mod:`ravex._dist.transport`, and ``auto`` prefers them whenever
     #: the rendezvous store is reachable and every peer's address can be
     #: resolved — which inside a torchrun job it usually is. Measured on one
     #: box, 2 GiB in 8 files: 1611 MB/s against the collectives' 809 at a

@@ -61,9 +61,12 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import threading
 import time
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+
+from ravex._dist import tls
 
 if TYPE_CHECKING:
     # For `host`'s return annotation only; it imports its own at call time.
@@ -124,14 +127,31 @@ SILENCE_PATIENCE = 120.0
 #: How often a node still dialling the rendezvous says so (GPU-501).
 WAIT_SAY_EVERY = 30.0
 
-#: The forwarders of this process's gated clients, one per server, token and
-#: timeout. A ``PrefixStore`` takes no attributes, so nothing else could keep
-#: them alive as long as their store. One a server, not one a ``connect``: the
-#: failover polls connect once a second, and a forwarder each left a listening
-#: socket and its thread behind every time (GPU-618). One forwarder carries any
-#: number of connections, each on its own.
-_FORWARDERS: Dict[Tuple[str, int, bytes, float], "_Forwarder"] = {}
+#: Maximum concurrent connections accepted by a ``_Listener`` (``_Gate`` or
+#: ``_Forwarder``), matching ``DeltaExchange.MAX_HANDLERS``. Excess connections
+#: are closed immediately instead of spawning unbounded threads.
+MAX_CONNECTIONS = 256
+
+#: The forwarders of this process's gated clients, one per server, token,
+#: timeout and TLS configuration. A ``PrefixStore`` takes no attributes, so
+#: nothing else could keep them alive as long as their store. One a server, not
+#: one a ``connect``: the failover polls connect once a second, and a forwarder
+#: each left a listening socket and its thread behind every time (GPU-618). One
+#: forwarder carries any number of connections, each on its own.
+_FORWARDERS: Dict[Tuple[str, int, Optional[bytes], float, Tuple[str, str, str, str]], "_Forwarder"] = {}
 _FORWARDERS_LOCK = threading.Lock()
+
+
+def close_forwarders() -> None:
+    """Close and forget every cached ``_Forwarder`` in this process."""
+    with _FORWARDERS_LOCK:
+        forwarders = list(_FORWARDERS.values())
+        _FORWARDERS.clear()
+    for forwarder in forwarders:
+        try:
+            forwarder.close()
+        except Exception:
+            pass
 
 
 def parse_address(value: str) -> Tuple[str, int]:
@@ -252,14 +272,24 @@ def _pipe(one, other) -> None:
 
 
 class _Listener:
-    """A port, and a thread per connection that arrives at it."""
+    """A port, and a bounded pool of handler threads for connections arriving at it."""
 
-    def __init__(self, host: str, port: int):
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    def __init__(self, host: str, port: int, max_connections: int = MAX_CONNECTIONS):
+        if ":" in host:
+            self.sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if host == "::":
+                try:
+                    self.sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                except OSError:
+                    pass
+        else:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind((host, port))
-        self.sock.listen(128)
+        self.sock.listen(min(128, max_connections))
         self.port = self.sock.getsockname()[1]
+        self._slots = threading.Semaphore(max_connections)
         self._closed = False
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -269,7 +299,16 @@ class _Listener:
                 connection, _ = self.sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self.handle, args=(connection,), daemon=True).start()
+            if not self._slots.acquire(blocking=False):
+                _close(connection)
+                continue
+            threading.Thread(target=self._run_handler, args=(connection,), daemon=True).start()
+
+    def _run_handler(self, connection) -> None:
+        try:
+            self.handle(connection)
+        finally:
+            self._slots.release()
 
     def handle(self, connection) -> None:  # pragma: no cover - overridden
         raise NotImplementedError
@@ -280,32 +319,45 @@ class _Listener:
 
 
 class _Gate(_Listener):
-    """The public port of a server with a token (GPU-134).
+    """The public port of a server with a token and/or TLS (GPU-134).
 
-    Speaks first, with a nonce, and lets through only a connection that
-    answers it with a proof of the token; then relays bytes to the store on
-    loopback, which never sees anything else. Refusing costs the stranger its
-    connection and nothing more: no number, no key read, no key written.
+    With TLS configured, wraps the accepted socket first (TLS 1.2+, and mTLS
+    when ``RAVEX_TLS_CA`` is set). With a token configured, speaks first with a
+    nonce and lets through only a connection that answers with a proof of the
+    token; then relays bytes to the store on loopback, which never sees
+    anything else. Refusing costs the stranger its connection and nothing more:
+    no number, no key read, no key written.
     """
 
-    def __init__(self, host: str, port: int, token: bytes, store_port: int):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        token: Optional[bytes],
+        store_port: int,
+        ssl_context: Optional[ssl.SSLContext] = None,
+    ):
         self.token = token
         self.store_port = store_port
+        self.ssl_context = ssl_context
         super().__init__(host, port)
 
     def handle(self, connection) -> None:
         inner = None
         try:
             connection.settimeout(GATE_PATIENCE)
-            mine = secrets.token_bytes(NONCE_BYTES)
-            connection.sendall(GATE_MAGIC + mine)
-            answer = _recv(connection, NONCE_BYTES + PROOF_CHARS)
-            nonces = mine + answer[:NONCE_BYTES]
-            if not hmac.compare_digest(answer[NONCE_BYTES:], _hello(self.token, nonces)):
-                logger.warning("Rendezvous: refused a connection without the job token.")
-                _close(connection)
-                return
-            connection.sendall(_welcome(self.token, nonces))
+            if self.ssl_context is not None:
+                connection = self.ssl_context.wrap_socket(connection, server_side=True)
+            if self.token is not None:
+                mine = secrets.token_bytes(NONCE_BYTES)
+                connection.sendall(GATE_MAGIC + mine)
+                answer = _recv(connection, NONCE_BYTES + PROOF_CHARS)
+                nonces = mine + answer[:NONCE_BYTES]
+                if not hmac.compare_digest(answer[NONCE_BYTES:], _hello(self.token, nonces)):
+                    logger.warning("Rendezvous: refused a connection without the job token.")
+                    _close(connection)
+                    return
+                connection.sendall(_welcome(self.token, nonces))
             connection.settimeout(None)
             inner = socket.create_connection(("127.0.0.1", self.store_port))
         except OSError:
@@ -343,10 +395,20 @@ class _Forwarder(_Listener):
     it waits on its first read rather than on a refused connect.
     """
 
-    def __init__(self, host: str, port: int, token: bytes, timeout: float):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        token: Optional[bytes],
+        timeout: float,
+        ssl_context: Optional[ssl.SSLContext] = None,
+        server_name: Optional[str] = None,
+    ):
         self.remote = (host, port)
         self.token = token
         self.timeout = timeout
+        self.ssl_context = ssl_context
+        self.server_name = server_name
         super().__init__("127.0.0.1", 0)
 
     def _dial(self):
@@ -366,20 +428,26 @@ class _Forwarder(_Listener):
         try:
             outer = self._dial()
             outer.settimeout(GATE_PATIENCE)
-            greeting = _recv(outer, len(GATE_MAGIC) + NONCE_BYTES)
-            if greeting[:len(GATE_MAGIC)] != GATE_MAGIC:
-                raise OSError("it did not open with a ravex gate")
-            mine = secrets.token_bytes(NONCE_BYTES)
-            nonces = greeting[len(GATE_MAGIC):] + mine
-            outer.sendall(mine + _hello(self.token, nonces))
-            if not hmac.compare_digest(_recv(outer, PROOF_CHARS), _welcome(self.token, nonces)):
-                raise OSError("it does not hold this job's token")
+            if self.ssl_context is not None:
+                outer = self.ssl_context.wrap_socket(
+                    outer,
+                    server_hostname=self.server_name or self.remote[0].strip("[]"),
+                )
+            if self.token is not None:
+                greeting = _recv(outer, len(GATE_MAGIC) + NONCE_BYTES)
+                if greeting[:len(GATE_MAGIC)] != GATE_MAGIC:
+                    raise OSError("it did not open with a ravex gate")
+                mine = secrets.token_bytes(NONCE_BYTES)
+                nonces = greeting[len(GATE_MAGIC):] + mine
+                outer.sendall(mine + _hello(self.token, nonces))
+                if not hmac.compare_digest(_recv(outer, PROOF_CHARS), _welcome(self.token, nonces)):
+                    raise OSError("it does not hold this job's token")
             outer.settimeout(None)
         except OSError as exc:
             logger.warning(
                 "Rendezvous %s:%d refused or did not answer the handshake (%s). "
-                "It needs the same %s as this node; one started without it "
-                "never speaks first.",
+                "It needs the same %s and TLS settings as this node; one started "
+                "without them never speaks the same opening.",
                 self.remote[0], self.remote[1], exc, TOKEN_ENV,
             )
             _close(connection)
@@ -392,23 +460,26 @@ class _Forwarder(_Listener):
 def serve(host: str = "0.0.0.0", port: int = DEFAULT_PORT, token: Optional[str] = None):
     """Open the server. It lives exactly as long as the returned object.
 
-    With a token - ``token``, or ``RAVEX_JOB_TOKEN`` - the store listens on
-    loopback only and ``host:port`` is a :class:`Gated` front: see
-    :class:`_Gate`. Without one, the store itself is on ``host:port``.
+    With a token - ``token``, or ``RAVEX_JOB_TOKEN`` - and/or TLS
+    (``RAVEX_TLS_CERT``), the store listens on loopback only and ``host:port``
+    is a :class:`Gated` front: see :class:`_Gate`. Without either, the store
+    itself is on ``host:port``.
     """
     secret = job_token(token)
-    if secret is None:
+    ssl_ctx = tls.server_context()
+    if secret is None and ssl_ctx is None:
         return _tcp_store(host, port, True, 300.0)
     store = _tcp_store("127.0.0.1", 0, True, 300.0)
-    return Gated(store, _Gate(host, port, secret, store.port))
+    return Gated(store, _Gate(host, port, secret, store.port, ssl_context=ssl_ctx))
 
 
 def connect(address: str, job: str, timeout: float = 300.0, token: Optional[str] = None):
     """A client of the server at ``address``, confined to ``job``'s keys.
 
-    With a token - ``token``, or ``RAVEX_JOB_TOKEN`` - the client goes through
-    a :class:`_Forwarder`, which proves it to the server's gate; the server has
-    to have been started with the same one.
+    With a token - ``token``, or ``RAVEX_JOB_TOKEN`` - and/or TLS
+    (``RAVEX_TLS_CA`` / ``RAVEX_TLS_CERT``), the client goes through a
+    :class:`_Forwarder`, which negotiates TLS and/or proves the token to the
+    server's gate; the server has to have been started with the same settings.
 
     ``timeout`` bounds reaching the server — a node may well be started before
     it — and any blocking read after that. Nothing above this module blocks on
@@ -425,12 +496,16 @@ def connect(address: str, job: str, timeout: float = 300.0, token: Optional[str]
         )
     host, port = parse_address(address)
     secret = job_token(token)
-    if secret is not None:
+    ssl_ctx = tls.client_context()
+    if secret is not None or ssl_ctx is not None:
         with _FORWARDERS_LOCK:
-            key = (host, port, secret, float(timeout))
+            key = (host, port, secret, float(timeout), tls.config_fingerprint())
             forwarder = _FORWARDERS.get(key)
             if forwarder is None:
-                forwarder = _FORWARDERS[key] = _Forwarder(host, port, secret, timeout)
+                server_name = os.environ.get(tls.SERVER_NAME_ENV, "").strip() or None
+                forwarder = _FORWARDERS[key] = _Forwarder(
+                    host, port, secret, timeout, ssl_context=ssl_ctx, server_name=server_name
+                )
         host, port = "127.0.0.1", forwarder.port
     return PrefixStore(JOB_PREFIX % job, _tcp_store(host, port, False, timeout))
 
@@ -646,6 +721,9 @@ def heard(address: str, timeout: float = PROBE_TIMEOUT) -> Optional[str]:
     except OSError:
         return REFUSED
     try:
+        if tls.client_enabled():
+            sock.settimeout(timeout)
+            sock = tls.wrap_client(sock, host)
         if job_token() is None:
             return None
         sock.settimeout(timeout)

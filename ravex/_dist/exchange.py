@@ -73,6 +73,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ravex._dist import report as _report
+from ravex._dist import tls as _tls
 from ravex._dist.membership import MembershipError
 
 logger = logging.getLogger("ravex")
@@ -1274,6 +1275,8 @@ class DeltaExchange:
         self._handlers = threading.Semaphore(MAX_HANDLERS)
         self._stop = threading.Event()
         self._accepting: Optional[threading.Thread] = None
+        self._server_ssl: Optional[Any] = None
+        self._client_ssl: Optional[Any] = None
 
     # -- setup ------------------------------------------------------------
 
@@ -1319,6 +1322,9 @@ class DeltaExchange:
                     self.patience,
                 )
                 return False
+
+            self._server_ssl = _tls.server_context()
+            self._client_ssl = _tls.client_context()
 
             listener = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
             listener.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
@@ -1742,16 +1748,20 @@ class DeltaExchange:
         if address is None:
             return None
 
-        host, _, port = address.rpartition(":")
+        from ravex._dist.rendezvous import parse_address
+
+        host, port = parse_address(address)
         connection = None
         dialled = time.monotonic()
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            connection = _socket.create_connection(
-                (host, int(port)), timeout=min(remaining, 30.0)
-            )
+            connect_timeout = min(remaining, 30.0)
+            connection = _socket.create_connection((host, port), timeout=connect_timeout)
+            if self._client_ssl is not None:
+                connection.settimeout(connect_timeout)
+                connection = _tls.wrap_client(connection, host, context=self._client_ssl)
             wanted = int(round_number) & 0xFFFFFFFF
             nonce = RingLink._nonce()
             connection.sendall(
@@ -1933,10 +1943,12 @@ class DeltaExchange:
                 with lock:
                     found[peer] = None
                 return
-            host, _, port = address.rpartition(":")
+            from ravex._dist.rendezvous import parse_address
+
             try:
+                host, port = parse_address(address)
                 left = max(0.5, deadline - time.monotonic())
-                _socket.create_connection((host, int(port)), timeout=left).close()
+                _socket.create_connection((host, port), timeout=left).close()
             except (OSError, ValueError):
                 with lock:
                     found[peer] = address
@@ -1991,6 +2003,8 @@ class DeltaExchange:
 
         try:
             connection.settimeout(SERVE_PATIENCE)
+            if self._server_ssl is not None:
+                connection = self._server_ssl.wrap_socket(connection, server_side=True)
             greeting = _recv_exactly(
                 connection, REQUEST.size, time.monotonic() + SERVE_PATIENCE
             )

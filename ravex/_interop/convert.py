@@ -32,7 +32,7 @@ So :func:`align` reconciles the names first and reports what it did, and
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 
 class CannotConvert(Exception):

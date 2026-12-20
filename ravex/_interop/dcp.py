@@ -32,7 +32,7 @@ first axis, under Megatron's names rather than a module's.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from ravex import _safe_load
 
@@ -134,8 +134,6 @@ def _read_the_long_way(path: str) -> Dict[str, Any]:
     """
     import os
     import tempfile
-
-    import torch
 
     try:
         from torch.distributed.checkpoint.format_utils import dcp_to_torch_save

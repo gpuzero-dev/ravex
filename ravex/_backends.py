@@ -987,8 +987,6 @@ class TorchSaveBackend(CheckpointBackend):
                 logger.warning("Could not delete old checkpoint %s: %s", stale, exc)
 
     def load_latest(self) -> Optional[Dict[str, Any]]:
-        import torch
-
         files = self._files()
         if not files:
             return None
@@ -1006,8 +1004,6 @@ class TorchSaveBackend(CheckpointBackend):
         return [_step_of(path) for path in self._files()]
 
     def load_step(self, step: int) -> Optional[Dict[str, Any]]:
-        import torch
-
         path = os.path.join(self.directory, f"step_{step:012d}.pt")
         if not os.path.exists(path):
             return None

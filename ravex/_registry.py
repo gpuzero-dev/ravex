@@ -528,8 +528,6 @@ class ObjectRegistry:
         it all on rank 0, ``per_rank`` leaves each rank holding its own shard.
         See :mod:`ravex._dist.collectives`.
         """
-        import torch
-
         state: Dict[str, Any] = {
             "ravex_version": 1,
             "step": self.step_count,

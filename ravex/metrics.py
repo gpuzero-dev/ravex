@@ -18,8 +18,8 @@ way - a Worker listing an R2 bucket, asynchronously - fetches every object
 under ``metrics/`` and hands ``resolve`` a mapping from each object's path
 below ``metrics/`` (``"<segment>/000003.jsonl"``) to its text. The timeline
 comes out the same either way, which is the point of keeping the rule here.
-This module and :mod:`ravex._metrics` import nothing compiled, so they load
-where Ravex's Rust core cannot.
+This module and :mod:`ravex._metrics` use only the standard library, so they
+load anywhere Python does.
 
 **The timeline rule.** A run is written in segments, one per execution, and
 each segment's header says the step it resumed from. When a run resumes at

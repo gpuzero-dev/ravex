@@ -104,8 +104,6 @@ apply to any real caller:
 
 from __future__ import annotations
 
-import socket as _socket
-import struct
 from typing import Any, List, Optional
 
 from ravex._dist import transport

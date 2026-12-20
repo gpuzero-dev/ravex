@@ -152,22 +152,9 @@ def train_loop(
     """
     if elastic:
         raise NotImplementedError(
-            "elastic=True is not wired up yet, and what is missing is no "
-            "longer the rebuild. Since GPU-110 ravex._dist.elastic.regroup() "
-            "does the whole thing — capture the full model and optimizer "
-            "state, tear the group down, bring it up at the new world size, "
-            "and load the state into a freshly built model under the new "
-            "mesh, with a joining rank getting the state from the broadcast "
-            "rather than out of band. It is covered by "
-            "tests/distributed/test_dist_elastic_remesh_nodes.py across a real 2 -> 3 change. "
-            "What is missing is re-entry: your loop holds `model` and "
-            "`optimizer` in its own locals, and a regroup returns new objects "
-            "that ravex cannot assign into your frame. Doing this from the "
-            "decorator means calling your function again and restoring into "
-            "the objects it builds the second time - which is the resume path "
-            "ravex already has, pointed at a regroup instead of a checkpoint. "
-            "Until then: resuming onto a different world size *with* a process "
-            "restart does work — set reshard_on_resume=true and relaunch."
+            "elastic=True (in-process resize without restart) is not wired up yet (GPU-110). "
+            "To resume onto a different number of ranks across a restart, set "
+            "reshard_on_resume=True and relaunch."
         )
 
     if preemption_handler is not None:
