@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.23.0 — 2026-12-20
+
+### Added
+
+- **Optional TLS 1.2+ / mTLS transport for rendezvous and delta exchange.**
+  Configured via `RAVEX_TLS_CERT`, `RAVEX_TLS_KEY`, `RAVEX_TLS_CA`, and
+  `RAVEX_TLS_SERVER_NAME` (`ravex/_dist/tls.py`). Network threat model and TLS
+  deployment guidance documented in `SECURITY.md`.
+- **N-D `DeviceMesh` resharding.** Added pure N-D reshard planner
+  (`shard_dims`, `mesh_coord_from_rank`, `global_boxes`, `plan_reshard_nd`,
+  `check_covered_nd`, `sources_needed_nd`) and tree helpers (`shard_specs`,
+  `take_shard_slices_nd`, `build_resharded_tree_nd`) supporting 2D FSDP2+TP,
+  3D HSDP+TP, repeated `Shard(dim)` axes, replicated-axis deduplication, and
+  same-world-size layout transitions when `reshard_on_resume=True`.
+- **In-process elastic re-entry.** `@ravex.train_loop(elastic=True)` now
+  catches `RegroupRequested` raised by `ravex.request_regroup()`, tears down
+  the runtime cleanly without writing a spurious exit checkpoint or overwriting
+  `status.json`, runs the optional regroup callback, and re-enters the loop
+  resuming from in-memory state (capped by `MAX_ELASTIC_REGROUPS = 1000`).
+- **Native stateful `DataLoader` and `IterableDataset` support.** Automatically
+  detects, saves, and restores `state_dict()` / `load_state_dict()` on
+  `StatefulDataLoader` subclasses and stateful `IterableDataset`s.
+- **Formal Ravex ↔ Moonclip capability contract.** Added
+  `MOONCLIP_PROTOCOL_VERSION = 1`, `MoonclipCapabilities`, and
+  `probe_moonclip_capabilities()` (safe with opaque PyO3/Rust signatures),
+  surfaced as `moonclip_cap` in `ravex status`, and documented in
+  `docs/moonclip-contract.md`.
+- **`sharded_cpu_offload` configuration option.** Lets FSDP `per_rank` saves
+  stage device tensors directly through backends with `prefers_device_tensors`
+  (Moonclip pinned staging) instead of forcing pageable CPU offload.
+- **Tiered configuration metadata and documentation.** Added `CONFIG_TIERS`
+  covering all 77 user-facing fields and reorganized `docs/configuration.md`
+  into 4 tiers.
+- **Expanded GPU `PEAKS` table.** Added dense TFLOPS entries for `B200`,
+  `RTX 5090`, `RTX 5060 Ti`, `RTX 6000 Ada`, `L40`, and `MI325X`.
+- **CI/CD improvements.** Added `pull_request` trigger with `ruff` and
+  `pyright` checks in `CI.yml` and a manual `workflow_dispatch` workflow
+  (`gpu-check.yml`) for CUDA / TileLang / FSDP2 verification.
+
+### Changed
+
+- Decomposed `RavexRuntime` (`ravex/_runtime.py`) from 5,387 lines into 4
+  cohesive lazy controllers: `PreemptionController`, `TelemetryController`,
+  `CheckpointCoordinator`, and `OuterLoopController`.
+- Updated `pyproject.toml` metadata (`authors = [{ name = "GPU Zero" }]`,
+  `Development Status :: 4 - Beta`) and added `[tool.ruff]` and `[tool.pyright]`
+  configuration.
+
+### Fixed
+
+- Replaced the two-thread `_pipe` forwarder in `ravex/_dist/rendezvous.py`
+  with a single-threaded non-blocking `select.select` loop handling TLS
+  `pending()`, `SSLWantReadError`, and `SSLWantWriteError`, eliminating an
+  OpenSSL / Python 3.14t free-threaded deadlock.
+- Hardened rendezvous listener with `MAX_CONNECTIONS = 256` cap, dual-stack
+  IPv4/IPv6 bind, and `close_forwarders()` cleanup wired into shutdown/reset.
+- Anchored `ResumeManager._fall_back()` at `failed_step` so shared-store
+  fallback never resumes past the step agreed across ranks (GPU-548 + GPU-241).
+- Made `_collect_round()` wait on `peers` via `wait_served()` before a lone
+  proposer names itself, preventing surviving nodes from splitting (GPU-568).
+- Persisted `ravex._contamination.Check` state across checkpoints via
+  `state_dict()` / `load_state_dict()` with per-device coefficient caching.
+- Rejected non-finite floats (`nan`, `inf`, `-inf`) in
+  `RavexConfig._normalize()`.
+
 ## 0.22.12 — 2026-12-07
 
 ### Fixed
