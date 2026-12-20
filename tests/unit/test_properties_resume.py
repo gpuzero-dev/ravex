@@ -251,18 +251,15 @@ def test_a_resume_chooses_the_newest_step_that_reads():
                 )
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "GPU-241's window rule trades a readable step for reads: when a full disk "
-    "cuts the two newest deltas, the delta before them is skipped though it "
-    "reads, and the resume goes back to the window's base. Deliberate "
-    "(_older_readable_candidate), written down here as the counterexample to "
-    "'the newest readable step'."
-))
-def test_the_newest_readable_step_is_always_the_one_resumed():
+def test_two_damaged_deltas_skip_to_window_base():
+    """GPU-241's window rule deliberately trades a readable delta for avoiding
+    O(window) reads of a potentially corrupt base: after two consecutive
+    unreadable deltas, resume jumps directly to the window's base."""
     store = Store([20, 21, 22, 23], deltas=[21, 22, 23], damaged=[22, 23])
     manager = ResumeManager(store, FakeRegistry())
     assert manager.try_resume() is True
-    assert manager.restored_step == 21, "tried %s" % store.loaded
+    assert manager.restored_step == 20, "tried %s" % store.loaded
+    assert store.loaded == [23, 22, 20]
 
 
 def test_ranks_with_their_own_stores_resume_together_at_a_step_every_one_reads(monkeypatch):
@@ -369,11 +366,9 @@ def test_a_shared_checkpoint_resumes_where_every_rank_has_its_own_random_state(m
         if chosen is None:
             continue
         assert stores[0].readable(chosen), case
+        assert chosen <= agreed, "fallback went past the agreed step, " + case
         if stores[0].readable(agreed):
             assert chosen == agreed, "not the step every rank has its own state for, " + case
-        # When the agreed step does not read, the fallback goes past it: the
-        # counterexample is the xfail below, so only the half that holds is
-        # asserted here, and the property stays a guard for everything else.
         for rank, recorded in enumerate(records):
             if chosen in recorded[-_rank_rng.KEEP:]:
                 assert registries[rank].restored["rng"] == {"of": rank}, (
@@ -381,14 +376,6 @@ def test_a_shared_checkpoint_resumes_where_every_rank_has_its_own_random_state(m
                 )
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "GPU-548 + GPU-241: when the step the ranks agreed on (older than the "
-    "newest, because a rank killed outright recorded nothing at the newest) "
-    "does not read, _fall_back starts again from the newest, not from the "
-    "agreed step: it resumes at a step between them, where that rank has no "
-    "random state of its own, and the notice names the newest as unreadable "
-    "though it was never read."
-))
 def test_a_fallback_never_goes_past_the_agreed_step(monkeypatch, tmp_path):
     world = World(2)
     world.install(monkeypatch)

@@ -200,7 +200,9 @@ on, so give it only to what you trust with your runs.
 `gather` writes one checkpoint that loads at any world size, bounded by what
 rank 0 can hold; `per_rank` has each rank write its own shard, which is much
 cheaper and resumes only at the same world size (`reshard_on_resume` handles a
-different one after a restart). Across machines without a bucket or a shared
+different world size or 1D/2D/3D `DeviceMesh` layout after a restart, and
+`@ravex.train_loop(elastic=True)` supports in-process regroup re-entry via
+`ravex.request_regroup()`). Across machines without a bucket or a shared
 filesystem, `replicate_every` copies each rank's store to a peer on another
 machine, so losing one machine costs at most that many checkpoints; with a
 bucket, a rank that comes up with an empty disk pulls its store back. Ravex
@@ -211,6 +213,7 @@ every step.
 The full option list, with the measurements behind the defaults:
 [docs/configuration.md](docs/configuration.md). How the patches, the step
 count and the resume work: [docs/how-it-works.md](docs/how-it-works.md).
+The Ravex ↔ Moonclip capability contract: [docs/moonclip-contract.md](docs/moonclip-contract.md).
 
 ## Next to other tools
 

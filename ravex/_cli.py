@@ -64,6 +64,12 @@ def _status(_args) -> int:
             module = __import__(name)
             version = getattr(module, "__version__", "?")
             print(f"  {name:<12} {version}")
+            if name == "moonclip":
+                from ravex._backends import probe_moonclip_capabilities
+
+                caps = probe_moonclip_capabilities(module)
+                if caps is not None:
+                    print(f"  {'moonclip_cap':<12} {caps.summary()}")
         except ImportError:
             print(f"  {name:<12} not installed")
 

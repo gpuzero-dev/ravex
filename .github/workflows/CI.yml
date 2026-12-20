@@ -68,11 +68,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Run ruff
+      - name: Run ruff and pyright
         run: |
           set -eu
-          pip install --quiet "ruff==0.11.13"
+          pip install --quiet "ruff==0.11.13" "pyright==1.1.400"
           ruff check ravex
+          pyright
 
       - name: Stop the whole run
         if: failure() && github.event_name != 'pull_request'

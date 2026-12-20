@@ -172,6 +172,40 @@ def _extent(extents, group, path, q) -> int:
     return int(found[path])
 
 
+def _specs_of(live_groups, new_specs, rank) -> Dict[Any, Dict[Any, list]]:
+    """Every sharded tensor's per-rank N-D specs, keyed by ``(group, half)`` and path."""
+    world = len(new_specs)
+    out: Dict[Any, Dict[Any, list]] = {}
+    for group in (new_specs[rank] or {}):
+        key, _half = group
+        if key not in live_groups:  # pragma: no cover - built from live_groups
+            continue
+        for path in new_specs[rank][group]:
+            specs = []
+            for r in range(world):
+                found = (new_specs[r] or {}).get(group) or {}
+                if path not in found:
+                    raise ValueError(
+                        "rank %d has no shard for %s in group %s: the ranks are "
+                        "not running the same model" % (r, path, key)
+                    )
+                specs.append(found[path])
+            out.setdefault(group, {})[path] = specs
+    return out
+
+
+def _spec(specs, group, path, q) -> Dict[str, Any]:
+    """One old rank's N-D shard spec, or a message naming what is missing."""
+    found = (specs or {}).get(group)
+    if found is None or path not in found:
+        key, half = group
+        raise ValueError(
+            "rank %d's store has no %s shard for %s in group %s, so where the "
+            "other shards start cannot be worked out" % (q, half, path, key)
+        )
+    return found[path]
+
+
 def _drop_per_rank_randomness(state: Dict[str, Any], old_world: int, world: int) -> None:
     """Take out the two things that do not survive a change of world size.
 
@@ -273,7 +307,13 @@ class ResumeStepMissing(Exception):
 
 
 class ResumeManager:
-    def __init__(self, backend, registry, config=None):
+    def __init__(
+        self,
+        backend,
+        registry,
+        config=None,
+        in_memory_state: Optional[Dict[str, Any]] = None,
+    ):
         self.backend = backend
         self.registry = registry
         # The *base* config, before `_per_rank_config` appended `rank_<n>` to
@@ -281,6 +321,7 @@ class ResumeManager:
         # rank's own, which is what tells a fresh run apart from a checkpoint
         # sitting on the wrong machine.
         self.config = config
+        self._in_memory_state: Optional[Dict[str, Any]] = in_memory_state
         self.restored_step: Optional[int] = None
         #: Framework state carried by the checkpoint that was applied, exactly
         #: as it was written: ``{"framework": ..., "state": ...}``, or None.
@@ -325,6 +366,15 @@ class ResumeManager:
         # it (GPU-548).
         self._per_rank = per_rank
 
+        if self._in_memory_state is not None:
+            state = self._in_memory_state
+            self._in_memory_state = None
+            logger.info(
+                "Resuming from in-memory elastic regroup state at step %s",
+                state.get("step", 0),
+            )
+            return self._apply(state, defer_rng)
+
         requested = getattr(self.config, "resume_step", None)
         if requested is not None:
             return self._resume_at(requested, defer_rng, per_rank)
@@ -345,7 +395,7 @@ class ResumeManager:
                     self.backend.load_step(older) if older is not None else self.backend.load_latest()
                 )
             except Exception as exc:
-                state = self._fall_back(exc)
+                state = self._fall_back(exc, failed_step=older)
         if not state:
             logger.warning("Checkpoint present but empty - starting from scratch")
             return False
@@ -381,7 +431,7 @@ class ResumeManager:
             state = self.backend.load_step(older) if older is not None else self.backend.load_latest()
         except Exception as exc:
             try:
-                state = self._fall_back(exc)
+                state = self._fall_back(exc, failed_step=older)
             except Exception as again:
                 state, error = None, again
         loaded = int(state["step"]) if state and "step" in state else NOTHING_TO_RESUME
@@ -401,7 +451,9 @@ class ResumeManager:
 
     # ─── an unreadable newest checkpoint (GPU-241) ──────────────────
 
-    def _fall_back(self, error: Exception) -> Optional[Dict[str, Any]]:
+    def _fall_back(
+        self, error: Exception, failed_step: Optional[int] = None
+    ) -> Optional[Dict[str, Any]]:
         """The newest checkpoint older than the unreadable one, read.
 
         A pack cut short by a full disk, or bytes that do not match their hash,
@@ -414,10 +466,14 @@ class ResumeManager:
         Only for "the newest". A step somebody named (:meth:`_resume_at`) is
         never swapped for another one: see that method for why.
 
+        When the caller was already resuming at an agreed step older than the
+        newest (GPU-548), ``failed_step`` anchors the fallback there instead of
+        restarting from the newest.
+
         If nothing older reads either, the first error is raised again, so the
         caller treats it as it treated an unreadable checkpoint before.
         """
-        newest = self.backend.latest_step()
+        newest = failed_step if failed_step is not None else self.backend.latest_step()
         if newest is None:
             raise error
         self._skip(newest, error)
@@ -720,6 +776,9 @@ class ResumeManager:
                 )
             else:
                 wanted = True
+        elif old is not None and old == world and enabled and not remote:
+            if self._mesh_layout_changed():
+                wanted = True
 
         # Unconditional, on every rank, exactly once: the branch below has
         # collectives in it and the branch beside it has different ones.
@@ -733,6 +792,51 @@ class ResumeManager:
             )
         self._old_world = old if agreed else None
         return agreed
+
+    def _mesh_layout_changed(self) -> bool:
+        """Whether this rank's live DeviceMesh layout differs from the saved store.
+
+        Used only when ``reshard_on_resume=True`` and ``old_world == world``
+        (e.g., transitioning 4 ranks from 1-D ``(4,)`` FSDP to 2-D ``(2, 2)``
+        FSDP2+TP). Best-effort: returns False when no checkpoint or no live
+        sharded group is present.
+        """
+        from ravex._dist.collectives import get_rank, local_sharded_state, shard_specs
+
+        try:
+            groups = self.registry.sharded_groups()
+            if not groups:
+                return False
+            step = self.backend.latest_step()
+            if step is None:
+                return False
+            snapshot = self._describe_old(get_rank(), int(step))
+            old_groups = _per_rank_groups(snapshot)
+            if not old_groups:
+                return False
+            for key, model, optimizers in groups:
+                saved = old_groups.get(key)
+                if not saved:
+                    continue
+                live_m, live_o = local_sharded_state(model, optimizers)
+                for half, live_tree in (("model", live_m), ("optimizer", live_o)):
+                    saved_tree = saved.get(half)
+                    if saved_tree is None:
+                        continue
+                    old_s = shard_specs(saved_tree)
+                    live_s = shard_specs(live_tree)
+                    for path, ls in live_s.items():
+                        ospec = old_s.get(path)
+                        if ospec is None:
+                            continue
+                        if (
+                            ospec["placements"] != ls["placements"]
+                            or ospec["mesh_shape"] != ls["mesh_shape"]
+                        ):
+                            return True
+        except Exception:  # pragma: no cover - defensive
+            return False
+        return False
 
     def _resume_resharded(self, defer_rng: bool) -> bool:
         """Rebuild this rank's shards out of a differently-shaped checkpoint.
@@ -798,7 +902,7 @@ class ResumeManager:
             get_rank,
             get_world_size,
             local_sharded_state,
-            shard_extents,
+            shard_specs,
         )
         from ravex._dist.reshard import ReshardUnsupported
 
@@ -861,7 +965,7 @@ class ResumeManager:
         mine: Optional[Dict[Any, Any]]
         try:
             mine = {
-                (key, half): shard_extents(tree)
+                (key, half): shard_specs(tree)
                 for key, halves in live_groups.items()
                 for half, tree in halves.items()
             }
@@ -869,18 +973,18 @@ class ResumeManager:
             logger.warning("Cannot reshard this checkpoint: %s", exc)
             # Not a `return`: the gather below is the next collective and the
             # other ranks are already on their way into it. Refusing is said
-            # *through* it, as a None among the extents.
+            # *through* it, as a None among the specs.
             mine = None
 
-        # One dict of integers per rank. This is the only collective that
-        # carries anything about the tensors, and it carries their lengths.
-        new_extents = gather_objects(mine)
-        if any(extents is None for extents in new_extents):
+        # One dict of shapes/placements per rank. This is the only collective
+        # that carries anything about the tensors, and it carries metadata only.
+        new_specs = gather_objects(mine)
+        if any(specs is None for specs in new_specs):
             return None
 
         try:
             return self._stitch(
-                step, old_world, rank, world, live_groups, new_extents
+                step, old_world, rank, world, live_groups, new_specs
             )
         except (ValueError, ReshardUnsupported) as exc:
             logger.warning(
@@ -941,40 +1045,39 @@ class ResumeManager:
         return step
 
     def _stitch(
-        self, step, old_world, rank, world, live_groups, new_extents
+        self, step, old_world, rank, world, live_groups, new_specs
     ) -> Dict[str, Any]:
         """Read the old stores and assemble this rank's state. Two passes.
 
-        The first pass measures — how long is each old shard — and keeps
-        nothing. The second cuts out the intervals the plan asked for. Reading
-        twice buys the memory bound: knowing where a shard starts needs every
-        length before it, so a single pass would mean holding every old
-        snapshot at once, which is the whole checkpoint per rank.
+        The first pass measures — shape, placements, mesh shape, and mesh
+        coordinate of each old shard — and keeps nothing. The second cuts out
+        the N-D boxes the plan asked for (supporting 1-D, 2-D FSDP2+TP, and
+        3-D HSDP+TP meshes uniformly). Reading twice buys the memory bound:
+        knowing where a shard starts needs every old shard's shape before it,
+        so a single pass would hold every old snapshot at once.
 
         Only the second pass reads tensors. The first asks each store to
         *describe* itself — a few kilobytes of template carrying the structure,
         the shapes and the placements — because measuring never needed the
-        bytes and loading them was the larger half of a reshard's cost: N
-        complete reads of N checkpoints, every one of them discarded. A backend
-        that cannot describe still gets loaded, so nothing depends on the
-        optimisation being available.
+        bytes. A backend that cannot describe still gets loaded, so nothing
+        depends on the optimisation being available.
         """
         from ravex._dist.collectives import (
-            build_resharded_tree,
-            shard_extents,
-            take_shard_slices,
+            build_resharded_tree_nd,
+            shard_specs,
+            take_shard_slices_nd,
         )
-        from ravex._dist.reshard import check_covered, plan_reshard
+        from ravex._dist.reshard import check_covered_nd, plan_reshard_nd
 
         old_ranks = list(range(old_world))
         base = old_ranks[0]
 
-        # ── pass one: lengths ───────────────────────────────────────
-        old_extents: Dict[int, Any] = {}
+        # ── pass one: specs (shapes, placements, mesh geometry) ─────
+        old_specs: Dict[int, Any] = {}
         for q in old_ranks:
             snapshot = self._describe_old(q, step)
-            old_extents[q] = {
-                (key, half): shard_extents(tree)
+            old_specs[q] = {
+                (key, half): shard_specs(tree)
                 for key, halves in _per_rank_groups(snapshot).items()
                 for half, tree in halves.items()
             }
@@ -982,28 +1085,43 @@ class ResumeManager:
 
         # ── the plan, one tensor at a time ──────────────────────────
         wanted: Dict[int, Dict[Any, Any]] = {q: {} for q in old_ranks}
-        for group, paths in _paths_of(live_groups, new_extents, rank).items():
-            if group not in old_extents[base]:
+        for group, paths in _specs_of(live_groups, new_specs, rank).items():
+            if group not in old_specs[base]:
                 # A group the live model shards and the checkpoint holds under
                 # `gather`. Its state is already topology-independent, so there
                 # is nothing to reshape — and a checkpoint mixing the two
                 # layouts should not lose the half that was fine.
                 continue
-            for path, new_lengths in paths.items():
-                old_lengths = [
-                    _extent(old_extents[q], group, path, q) for q in old_ranks
+            for path, rank_new_specs in paths.items():
+                rank_old_specs = [
+                    _spec(old_specs[q], group, path, q) for q in old_ranks
                 ]
-                pieces = plan_reshard(old_lengths, new_lengths)[rank]
-                check_covered(pieces, new_lengths[rank], "%s %s" % (group, path))
-                for q, (start, stop), _ in pieces:
+                plan = plan_reshard_nd(
+                    old_shapes=[s["shape"] for s in rank_old_specs],
+                    old_placements=rank_old_specs[0]["placements"],
+                    new_shapes=[s["shape"] for s in rank_new_specs],
+                    new_placements=rank_new_specs[0]["placements"],
+                    old_mesh_shape=rank_old_specs[0]["mesh_shape"],
+                    new_mesh_shape=rank_new_specs[0]["mesh_shape"],
+                    old_mesh_coords=[s["mesh_coord"] for s in rank_old_specs],
+                    new_mesh_coords=[s["mesh_coord"] for s in rank_new_specs],
+                    where="%s %s" % (group, path),
+                )
+                pieces = plan[rank]
+                check_covered_nd(
+                    pieces, rank_new_specs[rank]["shape"], "%s %s" % (group, path)
+                )
+                for q, src_box, dst_box in pieces:
                     wanted[q].setdefault(group, {}).setdefault(path, []).append(
-                        (start, stop)
+                        (src_box, dst_box)
                     )
 
         # ── pass two: the slices, and the base snapshot ─────────────
         slices: Dict[Any, Dict[Any, list]] = {}
         state: Optional[Dict[str, Any]] = None
         for q in old_ranks:
+            if q != base and not wanted[q]:
+                continue
             snapshot = self._load_old(q, step)
             groups = _per_rank_groups(snapshot)
             for group, paths in wanted[q].items():
@@ -1013,7 +1131,7 @@ class ResumeManager:
                     raise ValueError(
                         "rank %d's store has no %s state for group %s" % (q, half, key)
                     )
-                for path, parts in take_shard_slices(tree, paths).items():
+                for path, parts in take_shard_slices_nd(tree, paths).items():
                     slices.setdefault(group, {}).setdefault(path, []).extend(parts)
             if q == base:
                 state = snapshot
@@ -1034,7 +1152,7 @@ class ResumeManager:
                 # one report rather than raising a second, different one here.
                 continue
             for half in ("model", "optimizer"):
-                saved[half] = build_resharded_tree(
+                saved[half] = build_resharded_tree_nd(
                     saved[half],
                     live[half],
                     slices.get((key, half), {}),

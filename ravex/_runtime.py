@@ -286,6 +286,8 @@ class RavexRuntime:
         self._checkpoint_due = False
         self._resume_attempted = False
         self._restoring = False
+        self._elastic: bool = False
+        self._in_memory_state: Optional[Dict[str, Any]] = None
         #: The thread that opened the runtime, the training's: the only one a
         #: resume runs on. Another that asks `ravex.step()` (a probe, a
         #: progress bar) reads the count and leaves the restore to the loop,
@@ -749,8 +751,10 @@ class RavexRuntime:
         self._resolve_declared_save_dtype()
         try:
             self._backend = get_backend(self.config, per_rank=self._per_rank_active())
+            in_memory = self._in_memory_state
+            self._in_memory_state = None
             self._resume_manager = ResumeManager(
-                self._backend, self.registry, self.config
+                self._backend, self.registry, self.config, in_memory_state=in_memory
             )
         except Exception as exc:
             # Reported, not disabled. This runs inside `checkpoint`, between
@@ -1399,15 +1403,17 @@ class RavexRuntime:
         # be told its checkpoints are being split, and this is the first point
         # where the process group is up to find out.
         self._announce_storage_topology()
-        if not self.config.resume:
+        has_in_memory = self._in_memory_state is not None
+        if not self.config.resume and not has_in_memory:
             return
         if not self._ensure_backend():
             return
         # Before anything asks what is on disk: a machine that was replaced has
         # nothing of its own. With a bucket the way back is a download; without
         # one it is a peer that has been holding a copy.
-        self._restore_from_remote_if_empty()
-        self._recover_missing_stores()
+        if not has_in_memory:
+            self._restore_from_remote_if_empty()
+            self._recover_missing_stores()
         # Bound locally: `_ensure_backend` sets it, but only a local name makes
         # that visible to a type checker, and the package ships `py.typed`.
         resume_manager = self._resume_manager
@@ -1420,18 +1426,18 @@ class RavexRuntime:
             # A fork's first start: this store is empty, and the state comes
             # from the parent's. Every later start finds the child's own
             # checkpoints and takes the ordinary path below.
-            if self._fork(defer_rng):
+            if not has_in_memory and self._fork(defer_rng):
                 return
             # Before the ordinary resume, not instead of it: a foreign
             # checkpoint is converted here and the normal path is skipped only
             # when that succeeded. If it did not, the run falls through and
             # `try_resume` says what it finds, which for a directory that is
             # not a Ravex store is "nothing to resume" — the right answer.
-            if self._convert_foreign(defer_rng):
+            if not has_in_memory and self._convert_foreign(defer_rng):
                 return
             # Taken before the restore overwrites it: what the script says now,
             # for a restart whose parameters somebody changed.
-            chosen = self._hyperparameters() if self.config.keep_hyperparameters else None
+            chosen = self._hyperparameters() if (not has_in_memory and self.config.keep_hyperparameters) else None
             resumed = resume_manager.try_resume(
                 defer_rng=defer_rng, per_rank=self._per_rank_active()
             )
@@ -1442,7 +1448,8 @@ class RavexRuntime:
                 # stopped before its first step wrote that step again, inside
                 # the grace a preemption leaves, and a crash loop spent the
                 # retention on copies of one checkpoint (GPU-469).
-                self._last_saved_step = self.registry.step_count
+                if not has_in_memory:
+                    self._last_saved_step = self.registry.step_count
             if not resumed and self.config.require_resume:
                 raise NothingToResume(
                     "This run must resume (require_resume), and its store %s holds no "
@@ -1993,6 +2000,24 @@ class RavexRuntime:
     def _last_save_is_a_delta(self) -> bool:
         return self.preemption._last_save_is_a_delta()
 
+    def capture_for_elastic(self) -> Dict[str, Any]:
+        """Snapshot the live run state into memory for an elastic regroup."""
+        state = self.registry.collect_state(
+            track_rng=self.config.track_rng,
+            sharded_layout=self.config.sharded_checkpoints,
+            sharded_cpu_offload=True,
+        )
+        extra = self._collect_extra_state()
+        if extra is not None:
+            state["extra"] = extra
+        if self._contamination not in (None, False):
+            cstate = self._contamination.state_dict()
+            if cstate:
+                state["contamination"] = cstate
+        elif self._pending_contamination is not None:
+            state["contamination"] = self._pending_contamination
+        return state
+
     def shutdown(self) -> None:
         """Final checkpoint plus flush. Safe to call more than once."""
         with self._lock:
@@ -2018,6 +2043,7 @@ class RavexRuntime:
                 self._land_round(wait=True, leaving=True)
             if (
                 self.config.checkpoint_on_exit
+                and self.exit_state != "regrouping"
                 and self._outer_refused is None
                 and self.registry.step_count > 0
                 and self._final_checkpoint_is_safe()
@@ -2040,7 +2066,8 @@ class RavexRuntime:
                 else:
                     self.checkpoint(final=True)
             self.registry.release_pins()
-            self._record_status(self.exit_state)
+            if self.exit_state != "regrouping":
+                self._record_status(self.exit_state)
             if self._metrics is not None:
                 # After the final checkpoint, whose duration is a metric, and
                 # before the backend closes: closing is what writes the last

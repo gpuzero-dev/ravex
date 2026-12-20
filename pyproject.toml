@@ -183,3 +183,9 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E9", "F"]
+
+[tool.pyright]
+include = ["ravex"]
+pythonVersion = "3.11"
+reportMissingImports = "none"
+reportMissingModuleSource = "none"

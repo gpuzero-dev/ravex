@@ -33,12 +33,14 @@ record here; the breakdown is cheap enough to always be on.
 from __future__ import annotations
 
 import glob
+import inspect
 import logging
 import os
 import re
 import time
 from abc import ABC, abstractmethod
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ravex import _safe_load
@@ -282,6 +284,151 @@ _PREFIX = "ravex"
 #: the run.
 MOONCLIP_FLOOR = (0, 5, 0)
 
+#: Explicit contract version between Ravex and Moonclip. Bumped only on
+#: incompatible changes; additive features are negotiated via
+#: :class:`MoonclipCapabilities` instead of forcing floor bumps.
+MOONCLIP_PROTOCOL_VERSION = 1
+
+_MOONCLIP_REQUIRED_MODULE_ATTRS = (
+    "MoonclipManager",
+    "flatten_state_dict",
+    "unflatten_state_dict",
+)
+_MOONCLIP_REQUIRED_MANAGER_ATTRS = (
+    "save_tensors",
+    "list_snapshots",
+    "load_latest",
+    "load",
+    "flush",
+)
+
+
+def _accepts_kwarg(fn: Any, name: str, *, default_if_opaque: bool = True) -> bool:
+    """Whether ``fn`` accepts keyword argument ``name``.
+
+    Compiled PyO3/Rust callables may not expose ``__text_signature__``, in
+    which case ``inspect.signature`` raises ``ValueError`` or ``TypeError``;
+    we return ``default_if_opaque`` so floor-compliant native extensions keep
+    all capabilities enabled instead of silently degrading.
+    """
+    if fn is None:
+        return False
+    try:
+        sig = inspect.signature(fn)
+    except (ValueError, TypeError):
+        return default_if_opaque
+    if name in sig.parameters:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+@dataclass(frozen=True)
+class MoonclipCapabilities:
+    """Capabilities negotiated once against an installed Moonclip module."""
+
+    version: Optional[Tuple[int, int, int]]
+    protocol_version: int
+    meets_floor: bool
+    window_cadence: bool
+    save_full_flag: bool
+    describe_metadata: bool
+    pin: bool
+    remote_steps: bool
+    remote_restore: bool
+    sync_prefix: bool
+    describe_snapshot: bool
+    merge_now: bool
+    device_staging: bool
+    missing_core: Tuple[str, ...] = ()
+
+    def missing_required(self) -> List[str]:
+        """Required contract violations (floor or missing core symbols)."""
+        missing = list(self.missing_core)
+        if not self.meets_floor:
+            floor = ".".join(str(part) for part in MOONCLIP_FLOOR)
+            found = ".".join(str(part) for part in self.version) if self.version else "unknown"
+            missing.insert(0, f"version>={floor} (found {found})")
+        return missing
+
+    def feature_names(self) -> List[str]:
+        """Sorted list of enabled optional capabilities."""
+        names = (
+            "window_cadence",
+            "save_full_flag",
+            "describe_metadata",
+            "pin",
+            "remote_steps",
+            "remote_restore",
+            "sync_prefix",
+            "describe_snapshot",
+            "merge_now",
+            "device_staging",
+        )
+        return sorted(name for name in names if getattr(self, name))
+
+    def summary(self) -> str:
+        """Single-line human-readable capability summary for CLI status."""
+        floor = ".".join(str(part) for part in MOONCLIP_FLOOR)
+        status = "ok" if not self.missing_required() else f"missing: {', '.join(self.missing_required())}"
+        features = ", ".join(self.feature_names())
+        return f"protocol={self.protocol_version} floor>={floor} ({status}) [{features}]"
+
+
+def probe_moonclip_capabilities(moonclip: Any = None) -> Optional[MoonclipCapabilities]:
+    """Inspect ``moonclip`` (or import it) and return negotiated capabilities.
+
+    Returns ``None`` when Moonclip is not installed. Never raises on missing
+    optional attributes or opaque C/PyO3 signatures.
+    """
+    if moonclip is None:
+        try:
+            import moonclip
+        except ImportError:
+            return None
+
+    version = _version_of(moonclip)
+    meets_floor = version is not None and version >= MOONCLIP_FLOOR
+    raw_proto = getattr(moonclip, "PROTOCOL_VERSION", None)
+    protocol_version = raw_proto if isinstance(raw_proto, int) and not isinstance(raw_proto, bool) else (
+        MOONCLIP_PROTOCOL_VERSION if meets_floor else 0
+    )
+
+    manager_cls = getattr(moonclip, "MoonclipManager", None)
+    missing: List[str] = [
+        name for name in _MOONCLIP_REQUIRED_MODULE_ATTRS if getattr(moonclip, name, None) is None
+    ]
+    if manager_cls is not None:
+        missing.extend(
+            f"MoonclipManager.{name}"
+            for name in _MOONCLIP_REQUIRED_MANAGER_ATTRS
+            if getattr(manager_cls, name, None) is None
+        )
+
+    def _has_mgr(attr: str) -> bool:
+        return manager_cls is not None and getattr(manager_cls, attr, None) is not None
+
+    save_tensors_fn = getattr(manager_cls, "save_tensors", None) if manager_cls is not None else None
+    flatten_fn = getattr(moonclip, "flatten_state_dict", None)
+
+    return MoonclipCapabilities(
+        version=version,
+        protocol_version=protocol_version,
+        meets_floor=meets_floor,
+        window_cadence=_has_mgr("wants") and _has_mgr("cadence"),
+        save_full_flag=_accepts_kwarg(save_tensors_fn, "full", default_if_opaque=meets_floor),
+        describe_metadata=(
+            getattr(moonclip, "describe_state_dict", None) is not None and _has_mgr("load_tensors")
+        ),
+        pin=_has_mgr("pin"),
+        remote_steps=_has_mgr("remote_steps"),
+        remote_restore=_has_mgr("restore_from_remote"),
+        sync_prefix=_has_mgr("sync_prefix"),
+        describe_snapshot=_has_mgr("describe"),
+        merge_now=_has_mgr("merge_now"),
+        device_staging=_accepts_kwarg(flatten_fn, "as_tensors", default_if_opaque=meets_floor),
+        missing_core=tuple(missing),
+    )
+
 
 class RemoteNeedsMoonclip(RuntimeError):
     """The run's store is a bucket and Moonclip, which is what writes to one,
@@ -350,12 +497,17 @@ class MoonclipBackend(CheckpointBackend):
     """Default backend, built on the Moonclip checkpoint engine."""
 
     prefers_device_tensors = True
+    capabilities: Optional[MoonclipCapabilities] = None
 
     def __init__(self, config):
         import moonclip
 
         check_moonclip_version(moonclip)
         self._moonclip = moonclip
+        self.capabilities = probe_moonclip_capabilities(moonclip)
+        self.prefers_device_tensors = bool(
+            self.capabilities is not None and self.capabilities.device_staging
+        )
         storage = config.storage
 
         kwargs: Dict[str, Any] = {
@@ -465,19 +617,25 @@ class MoonclipBackend(CheckpointBackend):
             # sync may not have sent yet, and a pack gone between the sync's
             # listing and its read aborts the whole sync (seen 2026-10-08,
             # 20 of 50). What the window drops is the oldest, already sent.
-            self.saves_every_step = True
-            kwargs.update(
-                window_steps=config.checkpoint_every,
-                full_every_steps=config.effective_full_every,
-                # Moonclip's own cap of ten deltas between fulls is lifted, or
-                # it would force a full every ten saves.
-                max_deltas_per_full=config.effective_full_every,
-                # The most a window may hold, in fulls' worth of bytes: a
-                # state saved in fulls otherwise came down to a full at every
-                # step on a fast disk and link, a window of them on the node
-                # and in the bucket.
-                max_full_snapshots=config.keep_last,
+            self.saves_every_step = bool(
+                self.capabilities is None or self.capabilities.window_cadence
             )
+            if self.saves_every_step:
+                kwargs.update(
+                    window_steps=config.checkpoint_every,
+                    full_every_steps=config.effective_full_every,
+                    # Moonclip's own cap of ten deltas between fulls is lifted, or
+                    # it would force a full every ten saves.
+                    max_deltas_per_full=config.effective_full_every,
+                    # The most a window may hold, in fulls' worth of bytes: a
+                    # state saved in fulls otherwise came down to a full at every
+                    # step on a fast disk and link, a window of them on the node
+                    # and in the bucket.
+                    max_full_snapshots=config.keep_last,
+                )
+            else:
+                kwargs["full_every_steps"] = config.effective_full_every
+                kwargs["max_full_snapshots"] = config.keep_last
 
         if storage.is_remote:
             # No keys: Moonclip reads them from the environment, and says
@@ -520,16 +678,22 @@ class MoonclipBackend(CheckpointBackend):
             # tells the cadence where its window is.
             self.wants(step)
         started = time.perf_counter()
-        tensors, _ = self._moonclip.flatten_state_dict(state, _PREFIX, as_tensors=True)
+        if self.capabilities is None or self.capabilities.device_staging:
+            tensors, _ = self._moonclip.flatten_state_dict(state, _PREFIX, as_tensors=True)
+        else:
+            tensors, _ = self._moonclip.flatten_state_dict(state, _PREFIX)
         flattened = time.perf_counter()
         waited_here, fingerprinted = self._fingerprint_previous()
         handed = time.perf_counter()
         # The last save of a run is a full, so resuming or forking from where
         # the run ended reads one snapshot (GPU-597).
-        self._manager.save_tensors(
-            step=step, tensors=tensors, metadata=metadata,
-            full=metadata.get("final") == "true",
-        )
+        if self.capabilities is None or self.capabilities.save_full_flag:
+            self._manager.save_tensors(
+                step=step, tensors=tensors, metadata=metadata,
+                full=metadata.get("final") == "true",
+            )
+        else:
+            self._manager.save_tensors(step=step, tensors=tensors, metadata=metadata)
         inside_save = time.perf_counter() - handed
         self._last_saved_step = step
 
@@ -694,7 +858,9 @@ class MoonclipBackend(CheckpointBackend):
                 "is_delta": bool(snapshot.get("is_delta")),
                 "size_bytes": int(size) if size is not None else None,
             }
-        if self._config.storage.is_remote:
+        if self._config.storage.is_remote and (
+            self.capabilities is None or self.capabilities.remote_steps
+        ):
             # What a resume or a fork can start from is what the bucket holds,
             # not this disk (GPU-422): a window of deltas the link has not
             # carried was listed as resume points, and the platform offered
@@ -720,6 +886,8 @@ class MoonclipBackend(CheckpointBackend):
         return sorted(steps)
 
     def pin(self, step: int) -> bool:
+        if self.capabilities is not None and not self.capabilities.pin:
+            return False
         return bool(self._manager.pin(int(step)))
 
     def load_step(self, step: int) -> Optional[Dict[str, Any]]:
@@ -745,6 +913,8 @@ class MoonclipBackend(CheckpointBackend):
         and dtype, and everything that was never a tensor — and Moonclip reads
         only the byte range it occupies rather than the rank's pack.
         """
+        if self.capabilities is not None and not self.capabilities.describe_metadata:
+            return None
         try:
             snapshots = self._manager.list_snapshots()
         except Exception as exc:  # pragma: no cover - defensive
@@ -780,6 +950,8 @@ class MoonclipBackend(CheckpointBackend):
         self._manager.flush()
 
     def restore_from_remote(self) -> bool:
+        if self.capabilities is not None and not self.capabilities.remote_restore:
+            return False
         return bool(self._manager.restore_from_remote())
 
     def consolidate(self) -> None:
@@ -795,7 +967,8 @@ class MoonclipBackend(CheckpointBackend):
         reader.
         """
         self._manager.flush()
-        self._manager.merge_now()
+        if self.capabilities is None or self.capabilities.merge_now:
+            self._manager.merge_now()
 
     def close(self) -> None:
         self.flush()
@@ -850,6 +1023,8 @@ class MoonclipBackend(CheckpointBackend):
         if snapshot is None:
             return None, "unavailable"
 
+        if self.capabilities is not None and not self.capabilities.describe_snapshot:
+            return None, "unavailable"
         tensors = self._manager.describe(snapshot["id"]).get("tensors", [])
         found = tensor_fingerprint(tensors)
         if found is None:

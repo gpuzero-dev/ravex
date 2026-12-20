@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import io
 import logging
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,7 @@ class Index:
         self.count = sum(int(b["items"]) for b in benchmarks)
 
     @classmethod
-    def build(cls, benchmarks: Dict[str, Sequence[Sequence[int]]], tokenizer: str, n: int = NGRAM) -> "Index":
+    def build(cls, benchmarks: Mapping[str, Sequence[Sequence[int]]], tokenizer: str, n: int = NGRAM) -> "Index":
         """From each benchmark's items as token ids. An item shorter than
         ``n`` tokens has no window and cannot be found; it still counts as an
         item of its benchmark."""

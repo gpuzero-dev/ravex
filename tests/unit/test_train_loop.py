@@ -199,19 +199,30 @@ class TestTheSignature:
         train()
         assert seen["handle_sigterm"] is False
 
-    def test_elastic_refuses_rather_than_pretending(self):
-        """`elastic=True` has nothing to turn on, so it says so.
+    def test_elastic_enables_in_process_reentry(self, storage):
+        """`elastic=True` accepts regroup requests and re-enters in process."""
+        seen = []
 
-        The runtime does not call `ravex._dist.elastic` at all — only the tests
-        and the two-machine harness do. Accepting the flag and doing nothing
-        would be a job that looks like it survives a resize and does not, which
-        is the failure this codebase is written against. It lands with GPU-110.
-        """
-        with pytest.raises(NotImplementedError, match="GPU-110"):
+        @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, elastic=True, resume=False)
+        def train():
+            seen.append(ravex.is_active())
+            if len(seen) == 1:
+                ravex.request_regroup(reason="test resize")
+            return "ok"
 
-            @ravex.train_loop(elastic=True)
-            def train():  # pragma: no cover - the decorator raises first
-                pass
+        assert train() == "ok"
+        assert seen == [True, True]
+
+    def test_request_regroup_requires_elastic_loop(self, storage):
+        with pytest.raises(RuntimeError, match="elastic=True"):
+            ravex.request_regroup()
+
+        @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, elastic=False)
+        def train():
+            ravex.request_regroup()
+
+        with pytest.raises(RuntimeError, match="elastic=True"):
+            train()
 
     def test_nesting_is_refused(self, storage):
         @ravex.train_loop(backend="torch_save")

@@ -98,6 +98,12 @@ class TestCheckpointsReachTheBucketAsTheyAreWritten:
             def __init__(self, **kwargs):
                 seen.update(kwargs)
 
+            def wants(self, step):
+                return True
+
+            def cadence(self):
+                return 1
+
         monkeypatch.setattr(moonclip, "MoonclipManager", Recording)
         monkeypatch.setattr(_backends, "moonclip", moonclip, raising=False)
         config = RavexConfig()

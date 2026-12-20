@@ -895,7 +895,7 @@ class ObjectRegistry:
                         )
             elif isinstance(saved, dict) and saved.get("_ravex_stateful") == "dataset":
                 dataset = getattr(dataloader, "dataset", None)
-                if _is_stateful(dataset):
+                if dataset is not None and _is_stateful(dataset):
                     try:
                         dataset.load_state_dict(saved["state"])
                     except Exception as exc:

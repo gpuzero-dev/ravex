@@ -40,19 +40,25 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Callable, Optional, TypeVar
 
+from ravex._dist.elastic import RegroupRequested
 from ravex._dist.membership import RunOver as _RunOver
 
 #: The version, and the only place it is written: the wheel's metadata reads it
 #: from here (``[tool.hatch.version]`` in ``pyproject.toml``) since GPU-267.
 __version__ = "0.22.12"
 
+#: Safety cap on consecutive in-process elastic regroups in one decorator call.
+MAX_ELASTIC_REGROUPS = 1000
+
 __all__ = [
+    "RegroupRequested",
     "batch_boundary",
     "checkpoint",
     "deactivate",
     "flush",
     "is_active",
     "log_metrics",
+    "request_regroup",
     "save_dtype",
     "status",
     "step",
@@ -140,9 +146,14 @@ def train_loop(
         guarantee.
 
     ``elastic``
-        Resume onto a *different* number of ranks without the process exiting.
-        **Not implemented**, and this raises rather than accepting it quietly.
-        See the message it raises.
+        Enable in-process elastic re-entry. When the wrapped function calls
+        :func:`ravex.request_regroup` (or raises :class:`RegroupRequested`),
+        Ravex captures the run state in memory, tears down the current runtime
+        and PyTorch patches cleanly without writing a final exit checkpoint,
+        runs the optional regroup callback (where multi-node callers can
+        re-initialize the process group via ``ravex._dist.elastic``), and
+        re-invokes the decorated function with the captured state injected for
+        immediate in-memory resume.
 
     The teardown is a ``finally``, so it runs whether the function returns or
     raises: final checkpoint, flush, patches removed, runtime dropped. A second
@@ -150,13 +161,6 @@ def train_loop(
     previous run's state — which is why the patches are uninstalled here instead
     of at interpreter exit.
     """
-    if elastic:
-        raise NotImplementedError(
-            "elastic=True (in-process resize without restart) is not wired up yet (GPU-110). "
-            "To resume onto a different number of ranks across a restart, set "
-            "reshard_on_resume=True and relaunch."
-        )
-
     if preemption_handler is not None:
         overrides["handle_sigterm"] = bool(preemption_handler)
 
@@ -166,51 +170,97 @@ def train_loop(
             from ravex._runtime import Preempted
 
             _collect_before_finalizing_once()
-            _activate(**overrides)
-            preempted = False
-            stopped = None
-            try:
-                return function(*args, **kwargs)
-            except Preempted:
-                # SIGTERM, stopped at a safe point (GPU-294). Not re-raised:
-                # the teardown below writes the final checkpoint, and then the
-                # process dies of the signal it was sent, which is what the
-                # scheduler that sent it waits for - not a traceback.
-                from ravex._runtime import get_runtime
+            pending_state: Optional[dict] = None
+            regroups = 0
+            while True:
+                _activate(
+                    _elastic=bool(elastic),
+                    _in_memory_state=pending_state,
+                    **overrides,
+                )
+                pending_state = None
+                preempted = False
+                stopped = None
+                regrouping = False
+                next_state: Optional[dict] = None
+                regroup_callback: Optional[Callable[[], Any]] = None
+                regroup_reason = ""
+                try:
+                    return function(*args, **kwargs)
+                except RegroupRequested as req:
+                    from ravex._runtime import get_runtime
 
-                runtime = get_runtime(create=False)
-                if runtime is not None:
-                    runtime.exit_state = "interrupted"
-                preempted = True
-            except _RunOver as over:
-                # The run ended while this node was out of it (GPU-186): the
-                # training stops here, as the others' did, and it finished.
-                from ravex._runtime import get_runtime
+                    regroups += 1
+                    if not elastic:
+                        raise RuntimeError(
+                            "RegroupRequested requires @ravex.train_loop(elastic=True)"
+                        ) from req
+                    if regroups > MAX_ELASTIC_REGROUPS:
+                        raise RuntimeError(
+                            f"elastic regroup limit exceeded ({MAX_ELASTIC_REGROUPS})"
+                        ) from req
+                    runtime = get_runtime(create=False)
+                    if runtime is not None:
+                        runtime.exit_state = "regrouping"
+                    next_state = (
+                        req.state
+                        if req.state is not None
+                        else (runtime.capture_for_elastic() if runtime is not None else None)
+                    )
+                    regroup_callback = req.callback
+                    regroup_reason = req.reason
+                    regrouping = True
+                except Preempted:
+                    # SIGTERM, stopped at a safe point (GPU-294). Not re-raised:
+                    # the teardown below writes the final checkpoint, and then the
+                    # process dies of the signal it was sent, which is what the
+                    # scheduler that sent it waits for - not a traceback.
+                    from ravex._runtime import get_runtime
 
-                logging.getLogger("ravex").warning("Stopping: %s.", over)
-                runtime = get_runtime(create=False)
-                if runtime is not None:
-                    runtime.exit_state = "finished"
+                    runtime = get_runtime(create=False)
+                    if runtime is not None:
+                        runtime.exit_state = "interrupted"
+                    preempted = True
+                except _RunOver as over:
+                    # The run ended while this node was out of it (GPU-186): the
+                    # training stops here, as the others' did, and it finished.
+                    from ravex._runtime import get_runtime
+
+                    logging.getLogger("ravex").warning("Stopping: %s.", over)
+                    runtime = get_runtime(create=False)
+                    if runtime is not None:
+                        runtime.exit_state = "finished"
+                    return None
+                except BaseException as exc:
+                    # So `status.json`, and the dashboard reading it, says how the
+                    # run ended rather than that it finished.
+                    from ravex._runtime import get_runtime
+
+                    runtime = get_runtime(create=False)
+                    if runtime is not None:
+                        runtime.exit_state = _exit_state(exc)
+                        if isinstance(exc, KeyboardInterrupt):
+                            stopped = runtime
+                    raise
+                finally:
+                    deactivate()
+                    if stopped is not None:
+                        # After the teardown, which wrote the final checkpoint;
+                        # the interrupt still propagates (GPU-367).
+                        stopped.announce_stopped()
+                    if preempted:
+                        _die_of_sigterm()
+                if regrouping:
+                    logging.getLogger("ravex").info(
+                        "Elastic regroup #%d (%s): re-entering training loop",
+                        regroups,
+                        regroup_reason or "requested",
+                    )
+                    if regroup_callback is not None:
+                        regroup_callback()
+                    pending_state = next_state
+                    continue
                 return None
-            except BaseException as exc:
-                # So `status.json`, and the dashboard reading it, says how the
-                # run ended rather than that it finished.
-                from ravex._runtime import get_runtime
-
-                runtime = get_runtime(create=False)
-                if runtime is not None:
-                    runtime.exit_state = _exit_state(exc)
-                    if isinstance(exc, KeyboardInterrupt):
-                        stopped = runtime
-                raise
-            finally:
-                deactivate()
-                if stopped is not None:
-                    # After the teardown, which wrote the final checkpoint;
-                    # the interrupt still propagates (GPU-367).
-                    stopped.announce_stopped()
-                if preempted:
-                    _die_of_sigterm()
 
         return wrapper  # type: ignore[return-value]
 
@@ -470,7 +520,12 @@ def _apply_platform_override(config: object) -> None:
         setattr(config, key, value)
 
 
-def _activate(**overrides: object) -> None:
+def _activate(
+    *,
+    _elastic: bool = False,
+    _in_memory_state: Optional[dict] = None,
+    **overrides: object,
+) -> None:
     """Build the runtime and install the patches. The decorator's entry half.
 
     Underscored because it is not the way in — :func:`train_loop` is, and it is
@@ -511,8 +566,34 @@ def _activate(**overrides: object) -> None:
     config._normalize()
 
     runtime = RavexRuntime(config)
+    runtime._elastic = bool(_elastic)
+    runtime._in_memory_state = _in_memory_state
     runtime_module._runtime = runtime
     runtime.activate()
+
+
+def request_regroup(
+    state: Optional[dict[str, Any]] = None,
+    *,
+    callback: Optional[Callable[[], Any]] = None,
+    reason: str = "",
+) -> None:
+    """Request an in-process elastic regroup inside ``@ravex.train_loop(elastic=True)``.
+
+    If ``state`` is omitted, Ravex captures the current model, optimizer,
+    scheduler, scaler, dataloader, RNG, and extra state into memory before
+    tearing down the current runtime. ``callback`` runs strictly after teardown
+    (with PyTorch unpatched) and before re-entering the decorated function.
+    """
+    from ravex._runtime import get_runtime
+
+    runtime = get_runtime(create=False)
+    if runtime is None or not getattr(runtime, "_elastic", False):
+        raise RuntimeError(
+            "ravex.request_regroup() requires an active @ravex.train_loop(elastic=True) run"
+        )
+    captured = state if state is not None else runtime.capture_for_elastic()
+    raise RegroupRequested(state=captured, callback=callback, reason=reason)
 
 
 def deactivate() -> None:

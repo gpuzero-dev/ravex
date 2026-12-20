@@ -190,9 +190,11 @@ detected and logged; only acting on it is opt-in.
 
 Two preconditions, both refused loudly rather than worked around:
 
-- **A 1-D mesh** — FSDP, `Shard` and `Replicate`. A 2-D mesh (FSDP crossed with
-  tensor parallel) makes the plan a cartesian problem rather than an interval
-  one and is not attempted.
+- **1-D, 2-D, or 3-D `DeviceMesh` with `Shard` and `Replicate` placements** —
+  including FSDP2 + tensor parallel `(dp, tp)` and HSDP + tensor parallel
+  `(dp_rep, dp_shard, tp)`, repeated `Shard(dim)` axes, and same-world-size
+  mesh layout changes (e.g. `(4,)` → `(2, 2)`). `Partial` and unknown
+  placements are refused by name.
 - **Every old rank's store readable from here**, as itself or as a complete
   peer copy (see [`replicate_every`](#more-than-one-machine)). Every old shard
   is needed, including the ones this rank reads nothing from: where a shard

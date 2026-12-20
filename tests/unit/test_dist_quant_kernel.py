@@ -86,3 +86,28 @@ class TestTheDispatch:
 
         assert quant_tilelang.encode(Cuda(), FORMATS["fp4_block"]) is None
         assert quant_tilelang._failed is True
+
+    def test_available_false_when_failed_is_true(self, monkeypatch):
+        monkeypatch.setattr(quant_tilelang, "_failed", True)
+        assert quant_tilelang.available() is False
+
+    def test_available_false_when_cuda_unavailable(self, monkeypatch):
+        monkeypatch.setattr(quant_tilelang, "_failed", False)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        assert quant_tilelang.available() is False
+
+    def test_available_false_when_tilelang_missing(self, monkeypatch):
+        monkeypatch.setattr(quant_tilelang, "_failed", False)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(quant_tilelang, "_tilelang", lambda: None)
+        assert quant_tilelang.available() is False
+
+    def test_loaded_raises_when_tilelang_missing(self, monkeypatch):
+        monkeypatch.setattr(quant_tilelang, "_tilelang", lambda: None)
+        with pytest.raises(RuntimeError, match="TileLang is not usable"):
+            quant_tilelang._loaded()
+
+    def test_encode_cpu_tensor_returns_none_without_setting_failed(self, monkeypatch):
+        monkeypatch.setattr(quant_tilelang, "_failed", False)
+        assert quant_tilelang.encode(torch.randn(32), FORMATS["fp8_block"]) is None
+        assert quant_tilelang._failed is False

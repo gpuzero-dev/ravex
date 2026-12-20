@@ -659,9 +659,10 @@ def _encode_shards(value: Any) -> Any:
             "global_shape": list(value.shape),
             "placements": [encode_placement(p) for p in value.placements],
             # The mesh the placements index into. Recorded so a reshard can
-            # refuse a 2-D mesh by looking at the checkpoint instead of
-            # inferring it from how many placements happen to be shards.
+            # plan across arbitrary N-D meshes (2D FSDP2+TP, 3D HSDP+TP, etc.)
+            # instead of inferring it from placement counts.
             "mesh_shape": _mesh_shape(value),
+            "mesh_coord": _mesh_coord(value),
         }
     if _is_sharded_tensor(value):
         # FSDP1, whatever `use_orig_params` is set to. Measured on torch
@@ -696,6 +697,21 @@ def _mesh_shape(value: Any) -> Optional[List[int]]:
     try:
         return [int(n) for n in shape] if shape is not None else None
     except (TypeError, ValueError):  # pragma: no cover - defensive
+        return None
+
+
+def _mesh_coord(value: Any) -> Optional[List[int]]:
+    """This rank's coordinate inside the DTensor's device mesh, or None."""
+    mesh = getattr(value, "device_mesh", None)
+    if mesh is None:
+        return None
+    getter = getattr(mesh, "get_coordinate", None)
+    if getter is None:
+        return None
+    try:
+        coord = getter()
+        return [int(c) for c in coord] if coord is not None else None
+    except Exception:  # pragma: no cover - defensive
         return None
 
 
@@ -972,6 +988,129 @@ def build_resharded_tree(
             "placements": placements,
             "mesh_shape": live_node.get("mesh_shape"),
         }
+
+    return rebuild(base, ())
+
+
+def shard_specs(tree: Any) -> Dict[ShardPath, Dict[str, Any]]:
+    """Measure every shard node in ``tree`` for N-D reshard planning.
+
+    Validates placements with :func:`ravex._dist.reshard.shard_dims` so
+    ``Partial`` and ``unknown`` placements are rejected immediately.
+    """
+    from ravex._dist.reshard import decode_placements, shard_dims
+
+    specs: Dict[ShardPath, Dict[str, Any]] = {}
+    for path, node in walk_shards(tree):
+        placements = decode_placements(node.get("placements"))
+        shard_dims(placements, path_name(path))
+        local = node.get("local")
+        shape = getattr(local, "shape", None)
+        if shape is None:
+            raise ValueError("%s: shard node carries no shape" % path_name(path))
+        specs[path] = {
+            "shape": tuple(int(s) for s in shape),
+            "placements": placements,
+            "mesh_shape": list(node["mesh_shape"]) if node.get("mesh_shape") is not None else None,
+            "mesh_coord": list(node["mesh_coord"]) if node.get("mesh_coord") is not None else None,
+        }
+    return specs
+
+
+def take_shard_slices_nd(
+    tree: Any,
+    wanted: Dict[ShardPath, List[Tuple[Any, Any]]],
+) -> Dict[ShardPath, List[Tuple[Any, Any]]]:
+    """Cut N-D sub-boxes out of one old rank's tree and clone them.
+
+    Each entry in ``wanted[path]`` is ``(src_box, dst_box)``. Clones every
+    extracted slice so the caller can release the full old snapshot.
+    """
+    taken: Dict[ShardPath, List[Tuple[Any, Any]]] = {}
+    for path, requests in wanted.items():
+        node = node_at(tree, path)
+        if not isinstance(node, dict) or not node.get(_SHARD_TAG):
+            raise ValueError(
+                "%s: this store has no shard where the others do" % path_name(path)
+            )
+        local = node["local"]
+        parts: List[Tuple[Any, Any]] = []
+        for src_box, dst_box in requests:
+            if not src_box:
+                parts.append((local.clone(), dst_box))
+            else:
+                index = tuple(slice(start, stop) for start, stop in src_box)
+                parts.append((local[index].clone(), dst_box))
+        taken[path] = parts
+    return taken
+
+
+def build_resharded_tree_nd(
+    base: Any,
+    live: Any,
+    pieces: Dict[ShardPath, List[Tuple[Any, Any]]],
+) -> Any:
+    """Rebuild ``base`` with every shard stitched from N-D ``(tensor, dst_box)`` pieces."""
+    import math
+    import torch
+
+    def rebuild(node: Any, path: ShardPath) -> Any:
+        if isinstance(node, dict) and node.get(_SHARD_TAG):
+            return rebuild_shard(node, path)
+        if isinstance(node, dict):
+            return {key: rebuild(value, path + (key,)) for key, value in node.items()}
+        if isinstance(node, list):
+            return [rebuild(value, path + (i,)) for i, value in enumerate(node)]
+        if isinstance(node, tuple):
+            return tuple(rebuild(value, path + (i,)) for i, value in enumerate(node))
+        return node
+
+    def rebuild_shard(node: Dict[str, Any], path: ShardPath) -> Dict[str, Any]:
+        live_node = node_at(live, path)
+        if not isinstance(live_node, dict) or not live_node.get(_SHARD_TAG):
+            raise ValueError(
+                "%s is a shard in the checkpoint and not in this run's model"
+                % path_name(path)
+            )
+
+        live_local = live_node["local"]
+        live_shape = tuple(int(s) for s in live_local.shape)
+        volume = math.prod(live_shape) if live_shape else 1
+
+        if volume == 0:
+            local = torch.empty(
+                live_shape, dtype=node["local"].dtype, device=node["local"].device
+            )
+        else:
+            parts = pieces.get(path)
+            if not parts:
+                raise ValueError(
+                    "%s: nothing was read for this tensor" % path_name(path)
+                )
+            full_box = tuple((0, s) for s in live_shape)
+            if len(parts) == 1 and parts[0][1] == full_box:
+                local = parts[0][0]
+            else:
+                local = torch.empty(
+                    live_shape, dtype=parts[0][0].dtype, device=parts[0][0].device
+                )
+                for tensor_piece, dst_box in parts:
+                    if not dst_box:
+                        local.copy_(tensor_piece)
+                    else:
+                        index = tuple(slice(start, stop) for start, stop in dst_box)
+                        local[index] = tensor_piece
+
+        out = {
+            _SHARD_TAG: 1,
+            "local": local,
+            "global_shape": list(live_node.get("global_shape", [])),
+            "placements": live_node.get("placements"),
+            "mesh_shape": live_node.get("mesh_shape"),
+        }
+        if "mesh_coord" in live_node:
+            out["mesh_coord"] = live_node.get("mesh_coord")
+        return out
 
     return rebuild(base, ())
 
@@ -1353,7 +1492,7 @@ def apply_sharded_state(model, optimizers, model_state, optimizer_state) -> None
 
     options = StateDictOptions(full_state_dict=True, cpu_offload=True)
     tensors = []
-    torch.utils._pytree.tree_map_only(
+    torch.utils._pytree.tree_map_only(  # pyright: ignore[reportAttributeAccessIssue]
         torch.Tensor, tensors.append, (optimizer_state or {}).get("state", {})
     )
     if not any(t.dim() > 0 for t in tensors):

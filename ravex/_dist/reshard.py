@@ -42,6 +42,8 @@ a plan is integers, computed once.
 
 from __future__ import annotations
 
+import itertools
+import math
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 
@@ -450,3 +452,316 @@ def most_sources_held(plan: Sequence[Sequence[Piece]]) -> int:
     the caller decide whether what it is looking at is unusual or wrong.
     """
     return max((len(pieces) for pieces in plan), default=0)
+
+
+# ── N-D DeviceMesh resharding (2D FSDP2+TP, 3D HSDP+TP, ...) ───────────────
+#
+# Everything below is additive to the 1-D interval planner above and stays pure:
+# integers, tuples, and dicts — no torch, no process group, no I/O.
+
+Interval = Tuple[int, int]
+Box = Tuple[Interval, ...]
+BoxPiece = Tuple[int, Box, Box]
+
+
+def shard_dims(
+    placements: Sequence[Placement], where: str = "a tensor"
+) -> List[Tuple[int, int]]:
+    """Every ``(mesh_axis, tensor_dim)`` pair sharded across an N-D mesh.
+
+    Refuses ``Partial`` and ``unknown`` placements with :class:`ReshardUnsupported`
+    using the same rules as :func:`shard_dim`. An empty list means the tensor is
+    replicated across every axis of the mesh.
+    """
+    pairs: List[Tuple[int, int]] = []
+    for mesh_axis, placement in enumerate(placements):
+        kind = placement.get("kind")
+        if kind == "partial":
+            raise ReshardUnsupported(
+                "%s is stored as a Partial value, which is a term waiting to be "
+                "summed rather than a piece of the tensor. Resharding one would "
+                "have to know what reduction is pending; it does not." % where
+            )
+        if kind == "unknown":
+            raise ReshardUnsupported(
+                "%s carries a placement this version does not understand (%s)"
+                % (where, placement.get("repr", "?"))
+            )
+        if kind == "shard":
+            pairs.append((mesh_axis, int(placement["dim"])))
+    return pairs
+
+
+def mesh_coord_from_rank(rank: int, mesh_shape: Sequence[int]) -> Tuple[int, ...]:
+    """Convert a flat row-major rank into N-D coordinates on ``mesh_shape``."""
+    dims = [int(m) for m in mesh_shape]
+    if not dims or any(m <= 0 for m in dims):
+        raise ValueError("invalid mesh_shape %r: every dimension must be positive" % (dims,))
+    total = math.prod(dims)
+    if rank < 0 or rank >= total:
+        raise ValueError("rank %d is outside mesh_shape %r (size %d)" % (rank, dims, total))
+    coords = [0] * len(dims)
+    rem = int(rank)
+    for i in range(len(dims) - 1, -1, -1):
+        rem, coords[i] = divmod(rem, dims[i])
+    return tuple(coords)
+
+
+def _resolve_mesh_shape(
+    world: int,
+    placements: Sequence[Placement],
+    mesh_shape: Optional[Sequence[int]],
+    where: str,
+) -> Tuple[int, ...]:
+    if len(placements) <= 1:
+        if (
+            mesh_shape is not None
+            and len(mesh_shape) == 1
+            and int(mesh_shape[0]) == world
+        ):
+            return (world,)
+        return (world,)
+    if mesh_shape is None:
+        raise ReshardUnsupported(
+            "%s has %d mesh placements but no mesh_shape was recorded"
+            % (where, len(placements))
+        )
+    dims = tuple(int(m) for m in mesh_shape)
+    if len(dims) != len(placements) or any(m <= 0 for m in dims) or math.prod(dims) != world:
+        raise ReshardUnsupported(
+            "%s mesh_shape %r does not match %d placement(s) and %d rank(s)"
+            % (where, list(dims), len(placements), world)
+        )
+    return dims
+
+
+def global_boxes(
+    shapes: Sequence[Sequence[int]],
+    placements: Sequence[Placement],
+    mesh_shape: Optional[Sequence[int]] = None,
+    mesh_coords: Optional[Sequence[Optional[Sequence[int]]]] = None,
+    where: str = "a tensor",
+) -> Tuple[Tuple[int, ...], List[Box]]:
+    """Compute ``(global_shape, boxes)`` purely from measured per-rank shapes.
+
+    Each box in ``boxes`` has one half-open ``(start, stop)`` interval per tensor
+    dimension describing where that rank's local shard sits in the global tensor.
+    Repeated ``Shard(d)`` placements along the same tensor dimension (such as
+    FSDP2 + ColwiseParallel TP ``(Shard(0), Shard(0))``) are ordered outer to
+    inner by mesh axis, matching PyTorch DTensor.
+    """
+    if not shapes:
+        raise ValueError("%s: cannot plan with zero ranks" % where)
+    sharded = shard_dims(placements, where)
+    world = len(shapes)
+    eff_mesh = _resolve_mesh_shape(world, placements, mesh_shape, where)
+
+    norm_shapes = [tuple(int(s) for s in sh) for sh in shapes]
+    ndim = len(norm_shapes[0])
+    for r, sh in enumerate(norm_shapes):
+        if len(sh) != ndim:
+            raise ValueError(
+                "%s: rank %d has %dD shard, rank 0 has %dD" % (where, r, len(sh), ndim)
+            )
+    for _, tensor_dim in sharded:
+        if tensor_dim < 0 or tensor_dim >= ndim:
+            raise ValueError(
+                "%s: placement shards dim %d of a %dD tensor" % (where, tensor_dim, ndim)
+            )
+
+    coords: List[Tuple[int, ...]] = []
+    # When a 1-D fixture splits a 1-rank tree across N stores, its saved
+    # mesh_shape/mesh_coord still say [1]/[0] from the original single rank.
+    stale_1d_mesh = len(placements) <= 1 and (
+        mesh_shape is None or len(mesh_shape) != 1 or int(mesh_shape[0]) != world
+    )
+    for r in range(world):
+        raw = (
+            None
+            if stale_1d_mesh
+            else (mesh_coords[r] if mesh_coords is not None and r < len(mesh_coords) else None)
+        )
+        if raw is not None and len(raw) == len(eff_mesh):
+            coord = tuple(int(c) for c in raw)
+            if any(c < 0 or c >= m for c, m in zip(coord, eff_mesh)):
+                raise ValueError(
+                    "%s: rank %d coordinate %r outside mesh_shape %r"
+                    % (where, r, coord, eff_mesh)
+                )
+            coords.append(coord)
+        else:
+            coords.append(mesh_coord_from_rank(r, eff_mesh))
+
+    expected_coords = set(itertools.product(*(range(m) for m in eff_mesh)))
+    if len(set(coords)) != world or set(coords) != expected_coords:
+        raise ValueError(
+            "%s: rank coordinates %r do not cover mesh_shape %r uniquely"
+            % (where, coords, eff_mesh)
+        )
+
+    axes_by_dim: Dict[int, List[int]] = {}
+    for mesh_axis, tensor_dim in sharded:
+        axes_by_dim.setdefault(tensor_dim, []).append(mesh_axis)
+
+    global_shape: List[int] = []
+    per_rank_intervals: List[List[Interval]] = [[] for _ in range(world)]
+
+    for d in range(ndim):
+        if d not in axes_by_dim:
+            extent = norm_shapes[0][d]
+            for r in range(1, world):
+                if norm_shapes[r][d] != extent:
+                    raise ValueError(
+                        "%s: dim %d is replicated, yet rank 0 has %d and rank %d has %d"
+                        % (where, d, extent, r, norm_shapes[r][d])
+                    )
+            global_shape.append(extent)
+            for r in range(world):
+                per_rank_intervals[r].append((0, extent))
+            continue
+
+        axes = axes_by_dim[d]
+        measured: Dict[Tuple[int, ...], int] = {}
+        rank_keys: List[Tuple[int, ...]] = []
+        for r in range(world):
+            key = tuple(coords[r][a] for a in axes)
+            rank_keys.append(key)
+            val = norm_shapes[r][d]
+            if key in measured and measured[key] != val:
+                raise ValueError(
+                    "%s: dim %d disagrees across replicas at coord %r (%d vs %d)"
+                    % (where, d, key, measured[key], val)
+                )
+            measured[key] = val
+
+        ordered_keys = list(itertools.product(*(range(eff_mesh[a]) for a in axes)))
+        key_index = {k: i for i, k in enumerate(ordered_keys)}
+        offsets = offsets_from_lengths([measured[k] for k in ordered_keys])
+        global_shape.append(offsets[-1])
+        for r in range(world):
+            idx = key_index[rank_keys[r]]
+            per_rank_intervals[r].append((offsets[idx], offsets[idx + 1]))
+
+    boxes = [tuple(intervals) for intervals in per_rank_intervals]
+    return tuple(global_shape), boxes
+
+
+def plan_reshard_nd(
+    old_shapes: Sequence[Sequence[int]],
+    old_placements: Sequence[Placement],
+    new_shapes: Sequence[Sequence[int]],
+    new_placements: Sequence[Placement],
+    *,
+    old_mesh_shape: Optional[Sequence[int]] = None,
+    new_mesh_shape: Optional[Sequence[int]] = None,
+    old_mesh_coords: Optional[Sequence[Optional[Sequence[int]]]] = None,
+    new_mesh_coords: Optional[Sequence[Optional[Sequence[int]]]] = None,
+    where: str = "a tensor",
+) -> List[List[BoxPiece]]:
+    """Plan N-D shard stitching from any mesh/placement to any other.
+
+    Supports 1-D, 2-D (FSDP2+TP), and 3-D (HSDP+TP) meshes, repeated shard dims
+    such as ``(Shard(0), Shard(0))``, replicated axes, zero-length tail shards,
+    and topology changes across different mesh dimensionalities. Replicated old
+    boxes are deduplicated to the lowest rank holding each box so redundant
+    stores are never read twice.
+    """
+    old_global, old_boxes = global_boxes(
+        old_shapes, old_placements, old_mesh_shape, old_mesh_coords, where=where
+    )
+    new_global, new_boxes = global_boxes(
+        new_shapes, new_placements, new_mesh_shape, new_mesh_coords, where=where
+    )
+    if old_global != new_global:
+        raise ValueError(
+            "%s: saved shards reconstruct global shape %s and live ones %s: "
+            "this checkpoint is not of this tensor" % (where, old_global, new_global)
+        )
+
+    # Deduplicate replicated old boxes: pick the smallest rank holding each box.
+    canonical_old: List[Tuple[int, Box]] = []
+    seen_boxes: Dict[Box, int] = {}
+    for q, box in enumerate(old_boxes):
+        if any(lo == hi for lo, hi in box):
+            continue
+        if box not in seen_boxes:
+            seen_boxes[box] = q
+            canonical_old.append((q, box))
+
+    plan: List[List[BoxPiece]] = []
+    for new_box in new_boxes:
+        if any(lo == hi for lo, hi in new_box):
+            plan.append([])
+            continue
+        pieces: List[BoxPiece] = []
+        for q, old_box in canonical_old:
+            src_intervals: List[Interval] = []
+            dst_intervals: List[Interval] = []
+            overlaps = True
+            for (new_lo, new_hi), (old_lo, old_hi) in zip(new_box, old_box):
+                start = max(new_lo, old_lo)
+                stop = min(new_hi, old_hi)
+                if start >= stop:
+                    overlaps = False
+                    break
+                src_intervals.append((start - old_lo, stop - old_lo))
+                dst_intervals.append((start - new_lo, stop - new_lo))
+            if overlaps:
+                pieces.append((q, tuple(src_intervals), tuple(dst_intervals)))
+        plan.append(pieces)
+    return plan
+
+
+def check_covered_nd(
+    pieces: Sequence[BoxPiece], local_shape: Sequence[int], where: str
+) -> None:
+    """Assert that ``pieces`` tile ``[0, s_0) x ... x [0, s_{k-1})`` exactly."""
+    shape = tuple(int(s) for s in local_shape)
+    ndim = len(shape)
+    target_volume = math.prod(shape) if shape else 1
+
+    if target_volume == 0:
+        if pieces:
+            raise ValueError(
+                "%s: expected no pieces for zero-volume shard %s, got %d"
+                % (where, shape, len(pieces))
+            )
+        return
+
+    total_volume = 0
+    dst_boxes: List[Box] = []
+    for _, _, dst in pieces:
+        if len(dst) != ndim:
+            raise ValueError(
+                "%s: piece box %r does not match %dD shard %s" % (where, dst, ndim, shape)
+            )
+        vol = 1
+        for d, (s, e) in enumerate(dst):
+            if s < 0 or e <= s or e > shape[d]:
+                raise ValueError(
+                    "%s: piece interval (%d, %d) out of bounds for dim %d (size %d)"
+                    % (where, s, e, d, shape[d])
+                )
+            vol *= e - s
+        total_volume += vol
+        dst_boxes.append(dst)
+
+    for i in range(len(dst_boxes)):
+        a = dst_boxes[i]
+        for j in range(i + 1, len(dst_boxes)):
+            b = dst_boxes[j]
+            if all(max(a[d][0], b[d][0]) < min(a[d][1], b[d][1]) for d in range(ndim)):
+                raise ValueError(
+                    "%s: destination boxes %r and %r overlap" % (where, a, b)
+                )
+
+    if total_volume != target_volume:
+        raise ValueError(
+            "%s: pieces cover %d of %d elements for shard %s"
+            % (where, total_volume, target_volume, shape)
+        )
+
+
+def sources_needed_nd(plan: Iterable[Sequence[BoxPiece]]) -> "set[int]":
+    """Which old ranks an N-D reshard plan reads from."""
+    return {piece[0] for pieces in plan for piece in pieces}

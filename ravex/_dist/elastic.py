@@ -104,11 +104,30 @@ apply to any real caller:
 
 from __future__ import annotations
 
-from typing import Any, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ravex._dist import transport
 
 _JOIN_KEY = "gpu94/join/%d"
+
+
+class RegroupRequested(Exception):
+    """Control-flow signal raised inside ``@ravex.train_loop(elastic=True)``
+    to tear down the current training run, optionally run a topology regroup
+    callback, and re-enter the decorated function with captured in-memory
+    state."""
+
+    def __init__(
+        self,
+        state: Optional[Dict[str, Any]] = None,
+        *,
+        callback: Optional[Callable[[], Any]] = None,
+        reason: str = "",
+    ) -> None:
+        super().__init__(reason or "elastic regroup requested")
+        self.state = state
+        self.callback = callback
+        self.reason = reason
 
 
 def generation_store(base_store, generation: int):
