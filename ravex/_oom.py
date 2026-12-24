@@ -822,7 +822,15 @@ class OOMRecoveryController:
             if not self._rt._ensure_backend():
                 return False
             backend = self._rt._backend
-            return bool(backend is not None and backend.has_checkpoint())
+            if backend is None:
+                return False
+            try:
+                # The step that ran out of memory can come right after a save:
+                # a first checkpoint still being written is one to go back to.
+                backend.flush()
+            except Exception as exc:
+                logger.warning("OOM recovery: the save in progress failed: %s", exc)
+            return bool(backend.has_checkpoint())
         except Exception:
             return False
 

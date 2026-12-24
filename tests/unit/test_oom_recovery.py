@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import types
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 import ravex
+from ravex._backends import TorchSaveBackend
 from ravex._config import RavexConfig
 from ravex._oom import (
     OOMLadderState,
@@ -218,8 +220,18 @@ def test_backward_oom_enables_activation_checkpointing_bit_identical(tmp_path):
     assert status["oom_rungs"] == ["activation_checkpointing"]
 
 
-def test_optimizer_step_oom_rolls_back_to_disk_checkpoint(tmp_path):
+def test_optimizer_step_oom_rolls_back_to_disk_checkpoint(tmp_path, monkeypatch):
     ds = _make_dataset(24)
+
+    # The OOM comes right after the first save was handed to the writer thread:
+    # a slow write is what makes the recovery look while it is still going.
+    write = TorchSaveBackend._write
+
+    def slow_write(self, *args):
+        time.sleep(0.3)
+        write(self, *args)
+
+    monkeypatch.setattr(TorchSaveBackend, "_write", slow_write)
 
     def run_once(store_dir: Path, inject_once: bool) -> tuple[dict[str, torch.Tensor], int]:
         state = {"fired": False, "params": {}, "steps": 0}
