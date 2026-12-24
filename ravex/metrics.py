@@ -1,4 +1,4 @@
-"""Read back what a run logged with :func:`ravex.log_metrics` (GPU-147).
+"""Read back what a run logged with :func:`ravex.log` (GPU-147).
 
 ::
 

@@ -115,7 +115,7 @@ def a_node(rank, world, port, root, rounds, inner, queue, boundary="public", log
                 if log:
                     # A different constant per rank, so the model's value can
                     # only be the mean over both (GPU-135).
-                    ravex.log_metrics({"train/loss": 1.0 + 2.0 * rank})
+                    ravex.log({"train/loss": 1.0 + 2.0 * rank})
                 if boundary == "public":
                     # The batch boundary a dataloader would give for free.
                     # This loop has no dataloader, which is exactly the case

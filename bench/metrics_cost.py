@@ -1,6 +1,6 @@
-"""What ``log_metrics`` costs a training step on a GPU (GPU-163).
+"""What ``ravex.log`` costs a training step on a GPU (GPU-163).
 
-``log_metrics`` is built not to synchronise the CUDA stream from the training
+``ravex.log`` is built not to synchronise the CUDA stream from the training
 thread: a tensor is detached and reduced on the device (``histc`` for a
 histogram), and a writer thread of its own brings the result home. This is the
 measurement of whether that holds, on a real step:
@@ -121,7 +121,7 @@ def one_arm(arm: str, args, device, root: str, rep: int, shipping: dict) -> floa
                 if histograms and step % 10 == 0:
                     for name, weight in matrices:
                         values["weights/" + name] = weight
-                ravex.log_metrics(values)
+                ravex.log(values)
         if device.type == "cuda":
             torch.cuda.synchronize()
         result["ms"] = (time.perf_counter() - started) * 1000.0 / args.steps

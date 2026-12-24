@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`ravex.log_metrics` is now `ravex.log`.** Same arguments, same decorator
+  form. The old name still works, so no script has to change.
+
 ## 0.23.0 — 2026-12-20
 
 ### Added

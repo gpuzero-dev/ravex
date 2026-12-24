@@ -104,7 +104,7 @@ def test_metrics_are_in_the_bucket_before_the_run_ends(remote):
             model(torch.randn(2, 4)).sum().backward()
             optimizer.step()
             optimizer.zero_grad()
-            ravex.log_metrics({"train/loss": float(ravex.step())})
+            ravex.log({"train/loss": float(ravex.step())})
         # Long enough for a chunk to close and for the sync thread to take it.
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -130,7 +130,7 @@ def test_the_bucket_resolves_to_the_same_timeline_as_the_disk(remote, tmp_path):
             model(torch.randn(2, 4)).sum().backward()
             optimizer.step()
             optimizer.zero_grad()
-            ravex.log_metrics({"loss": float(ravex.step())})
+            ravex.log({"loss": float(ravex.step())})
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
@@ -145,7 +145,7 @@ def test_the_bucket_resolves_to_the_same_timeline_as_the_disk(remote, tmp_path):
             model(torch.randn(2, 4)).sum().backward()
             optimizer.step()
             optimizer.zero_grad()
-            ravex.log_metrics({"loss": ravex.step() + 100.0})
+            ravex.log({"loss": ravex.step() + 100.0})
 
     second()
     staging = os.environ["RAVEX_STORAGE_PATH"]

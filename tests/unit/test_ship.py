@@ -111,7 +111,7 @@ def tiny(steps, log=True):
         optimizer.step()
         optimizer.zero_grad()
         if log:
-            ravex.log_metrics({"train/loss": loss})
+            ravex.log({"train/loss": loss})
 
 
 def shipped(storage):
@@ -475,7 +475,7 @@ class TestUnreachable:
                 loss.backward()
                 optimizer.step()
                 optimizer.zero_grad()
-                ravex.log_metrics({"train/loss": loss})
+                ravex.log({"train/loss": loss})
             # The training alone: the ship stands in for the login node.
             return time.monotonic() - started - shipping
 

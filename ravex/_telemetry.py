@@ -90,7 +90,7 @@ class TelemetryController:
         return hook
 
     def log_metrics(self, values: Dict[str, Any], step: Optional[int] = None) -> None:
-        """Queue already-prepared metrics. See `ravex.log_metrics`."""
+        """Queue already-prepared metrics. See `ravex.log`."""
         if self._rt._metrics is None or not self._rt._enabled:
             return
         from ravex._pretraining import with_perplexity

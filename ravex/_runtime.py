@@ -386,7 +386,7 @@ class RavexRuntime:
         self._count_steps = True
         #: The audit trail, built at the first save when `audit_log` is on.
         self._audit: Any = None
-        #: Where `ravex.log_metrics` goes (GPU-147). None with `metrics: false`.
+        #: Where `ravex.log` goes (GPU-147). None with `metrics: false`.
         self._metrics: Any = None
         #: This run's `run.json`, once the store has one (GPU-148). Only rank 0
         #: writes it: one store, one document, and eight ranks racing to create

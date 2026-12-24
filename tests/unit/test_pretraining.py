@@ -246,7 +246,7 @@ def train_tiny(steps, backend="torch_save", **config):
             loss.backward()
             optimizer.step()
             optimizer.zero_grad()
-            ravex.log_metrics({"train/loss": loss.detach()})
+            ravex.log({"train/loss": loss.detach()})
             with torch.no_grad():
                 model(input_ids=ids)
 

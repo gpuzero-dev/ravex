@@ -75,7 +75,7 @@ def main() -> None:
             schedule.step()
 
             step = ravex.step()
-            ravex.log_metrics(
+            ravex.log(
                 {
                     "train/loss": loss,
                     "train/accuracy": (logits.argmax(1) == target).float().mean(),
@@ -85,7 +85,7 @@ def main() -> None:
             if step % 25 == 0:
                 with torch.no_grad():
                     predicted = model(holdout)
-                    ravex.log_metrics(
+                    ravex.log(
                         {
                             "eval/loss": loss_fn(predicted, holdout_labels),
                             "eval/accuracy": (predicted.argmax(1) == holdout_labels).float().mean(),

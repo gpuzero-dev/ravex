@@ -132,7 +132,7 @@ MMLU, HellaSwag, GSM8K and ARC the data contains (`ravex contamination build`);
 histograms per layer of the weights, the gradients, the update-to-weight
 ratio and the activations, for the embedding, the first, middle and last block
 and the head; and the machine's GPU, CPU and memory. Log the loss as
-`train/loss` (and `val/loss`) with `ravex.log_metrics` and the perplexity comes
+`train/loss` (and `val/loss`) with `ravex.log` and the perplexity comes
 with it. The full list, and how each is measured, is in
 [docs/configuration.md](docs/configuration.md#metrics).
 
@@ -227,7 +227,7 @@ The Ravex ↔ Moonclip capability contract: [docs/moonclip-contract.md](docs/moo
   `torch.save` (DCP is read, to resume from a checkpoint another framework
   wrote: `convert_foreign`).
 - **W&B, MLflow** keep working as they are: Ravex does not touch their calls,
-  and its own `log_metrics` is optional. Runs already logged there come over
+  and its own `ravex.log` is optional. Runs already logged there come over
   as Ravex stores of their own, scalars only, with `ravex import wandb
   entity/project/run_id --storage DIR` (it needs the `wandb` package),
   `ravex import neptune ./exports/data --storage DIR` for the Parquet files

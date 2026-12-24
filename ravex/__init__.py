@@ -57,7 +57,7 @@ __all__ = [
     "deactivate",
     "flush",
     "is_active",
-    "log_metrics",
+    "log",
     "request_regroup",
     "save_dtype",
     "status",
@@ -446,15 +446,15 @@ def save_dtype(target: Any, dtype: Optional[str] = None) -> Any:
     return target
 
 
-def log_metrics(values: Any = None, *, step: Optional[int] = None) -> Any:
+def log(values: Any = None, *, step: Optional[int] = None) -> Any:
     """Record metrics for the current run. Or, as a decorator, record what a function returns.
 
     ::
 
-        ravex.log_metrics({"train/loss": loss, "train/acc": acc})
-        ravex.log_metrics({"eval/loss": v}, step=1200)
+        ravex.log({"train/loss": loss, "train/acc": acc})
+        ravex.log({"eval/loss": v}, step=1200)
 
-        @ravex.log_metrics
+        @ravex.log
         def evaluate():
             return {"eval/loss": ..., "eval/acc": ...}
 
@@ -484,7 +484,7 @@ def log_metrics(values: Any = None, *, step: Optional[int] = None) -> Any:
     on the call that logged it, which is where the mistake is.
     """
     if values is None:
-        return lambda function: log_metrics(function, step=step)
+        return lambda function: log(function, step=step)
     if callable(values) and not isinstance(values, Mapping):
         function = values
 
@@ -492,7 +492,7 @@ def log_metrics(values: Any = None, *, step: Optional[int] = None) -> Any:
         def wrapper(*args: object, **kwargs: object):
             result = function(*args, **kwargs)
             if result is not None:
-                log_metrics(result, step=step)
+                log(result, step=step)
             return result
 
         return wrapper
@@ -509,12 +509,16 @@ def log_metrics(values: Any = None, *, step: Optional[int] = None) -> Any:
             import logging
 
             logging.getLogger("ravex").warning(
-                "ravex.log_metrics() outside a @ravex.train_loop function: "
+                "ravex.log() outside a @ravex.train_loop function: "
                 "there is no run to record into, so these metrics are dropped"
             )
         return None
     runtime.log_metrics(prepared, step)
     return None
+
+
+#: The name of :func:`log` through 0.23.0, kept so that scripts written for it still run.
+log_metrics = log
 
 
 _warned_outside = False

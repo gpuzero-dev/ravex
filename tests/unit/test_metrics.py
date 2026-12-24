@@ -1,4 +1,4 @@
-"""`ravex.log_metrics` and `ravex.metrics.read` (GPU-147).
+"""`ravex.log` and `ravex.metrics.read` (GPU-147).
 
 The case this file exists for is the resume. A run that dies after its last
 checkpoint comes back at that checkpoint, and whatever it logged in between
@@ -42,7 +42,7 @@ class TestLogging:
     def test_scalars_land_on_the_optimizer_step(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
-            loop(5, lambda step, _m: ravex.log_metrics({"train/loss": torch.tensor(step * 1.5)}))
+            loop(5, lambda step, _m: ravex.log({"train/loss": torch.tensor(step * 1.5)}))
 
         train()
         loss = ravex.metrics.read(str(storage))["scalars"]["train/loss"]
@@ -53,7 +53,7 @@ class TestLogging:
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
             loop(3, lambda step, _m: None)
-            ravex.log_metrics({"eval/loss": 0.25}, step=1000)
+            ravex.log({"eval/loss": 0.25}, step=1000)
 
         train()
         series = ravex.metrics.read(str(storage))["scalars"]["eval/loss"]
@@ -63,7 +63,7 @@ class TestLogging:
     def test_a_tensor_is_a_histogram(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
-            loop(1, lambda _s, _m: ravex.log_metrics({"w": torch.arange(100.0)}))
+            loop(1, lambda _s, _m: ravex.log({"w": torch.arange(100.0)}))
 
         train()
         (entry,) = ravex.metrics.read(str(storage))["histograms"]["w"]
@@ -77,7 +77,7 @@ class TestLogging:
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
             values = torch.tensor([1.0, 2.0, float("nan"), float("inf"), 3.0])
-            ravex.log_metrics({"w": values, "loss": float("nan")}, step=1)
+            ravex.log({"w": values, "loss": float("nan")}, step=1)
 
         train()
         history = ravex.metrics.read(str(storage))
@@ -90,7 +90,7 @@ class TestLogging:
     def test_nan_is_written_as_json_a_browser_can_parse(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
-            ravex.log_metrics({"loss": float("inf")}, step=1)
+            ravex.log({"loss": float("inf")}, step=1)
 
         train()
         text = "".join(path.read_text(encoding="utf-8") for path in chunk_files(storage))
@@ -98,11 +98,11 @@ class TestLogging:
         assert '"inf"' in text
 
     def test_the_decorator_logs_what_the_function_returns(self, storage):
-        @ravex.log_metrics
+        @ravex.log
         def evaluate():
             return {"eval/acc": 0.5}
 
-        @ravex.log_metrics(step=77)
+        @ravex.log_metrics(step=77)  # the name through 0.23.0 still works
         def evaluate_at():
             return {"eval/acc": 0.75}
 
@@ -121,20 +121,20 @@ class TestLogging:
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
             with pytest.raises(TypeError, match="notes"):
-                ravex.log_metrics({"notes": "hello"})
+                ravex.log({"notes": "hello"})
             with pytest.raises(TypeError):
-                ravex.log_metrics([1.0, 2.0])
+                ravex.log([1.0, 2.0])
 
         train()
 
     def test_outside_a_run_it_is_dropped_not_raised(self, storage):
-        ravex.log_metrics({"loss": 1.0})
+        ravex.log({"loss": 1.0})
         assert not (storage / "metrics").exists()
 
     def test_metrics_false_writes_nothing(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, metrics=False)
         def train():
-            loop(3, lambda _s, _m: ravex.log_metrics({"loss": 1.0}))
+            loop(3, lambda _s, _m: ravex.log({"loss": 1.0}))
 
         train()
         assert not (storage / "metrics").exists()
@@ -142,7 +142,7 @@ class TestLogging:
     def test_a_run_that_never_steps_keeps_what_it_logged(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
-            ravex.log_metrics({"eval/baseline": 0.1})
+            ravex.log({"eval/baseline": 0.1})
 
         train()
         assert ravex.metrics.read(str(storage))["scalars"]["eval/baseline"]["value"] == [0.1]
@@ -272,7 +272,7 @@ class TestTimeline:
 
         @ravex.train_loop(backend="torch_save", checkpoint_every=5, checkpoint_on_exit=False)
         def first():
-            loop(8, lambda step, _m: ravex.log_metrics({"loss": float(step)}))
+            loop(8, lambda step, _m: ravex.log({"loss": float(step)}))
             raise KeyboardInterrupt
 
         with pytest.raises(KeyboardInterrupt):
@@ -281,7 +281,7 @@ class TestTimeline:
         @ravex.train_loop(backend="torch_save", checkpoint_every=5)
         def second():
             assert ravex.step() == 0  # nothing restored until the loop starts
-            loop(5, lambda step, _m: ravex.log_metrics({"loss": step + 100.0}))
+            loop(5, lambda step, _m: ravex.log({"loss": step + 100.0}))
 
         second()
         history = ravex.metrics.read(str(storage))
@@ -298,13 +298,13 @@ class TestTimeline:
 
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def first():
-            loop(3, lambda step, _m: ravex.log_metrics({"loss": float(step)}))
+            loop(3, lambda step, _m: ravex.log({"loss": float(step)}))
 
         first()
 
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000, resume=False)
         def second():
-            loop(2, lambda step, _m: ravex.log_metrics({"loss": step * 10.0}))
+            loop(2, lambda step, _m: ravex.log({"loss": step * 10.0}))
 
         second()
         loss = ravex.metrics.read(str(storage))["scalars"]["loss"]
@@ -314,7 +314,7 @@ class TestTimeline:
     def test_a_chunk_still_being_written_is_not_read(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
-            loop(2, lambda step, _m: ravex.log_metrics({"loss": float(step)}))
+            loop(2, lambda step, _m: ravex.log({"loss": float(step)}))
 
         train()
         (segment,) = (storage / "metrics").iterdir()
@@ -326,7 +326,7 @@ class TestTimeline:
     def test_a_torn_line_is_skipped(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
         def train():
-            loop(2, lambda step, _m: ravex.log_metrics({"loss": float(step)}))
+            loop(2, lambda step, _m: ravex.log({"loss": float(step)}))
 
         train()
         last = chunk_files(storage)[-1]
@@ -431,7 +431,7 @@ class TestChunks:
     def test_resolve_reads_bucket_keys_the_way_read_reads_a_directory(self, storage):
         @ravex.train_loop(backend="torch_save", checkpoint_every=5, checkpoint_on_exit=False)
         def first():
-            loop(8, lambda step, _m: ravex.log_metrics({"loss": float(step)}))
+            loop(8, lambda step, _m: ravex.log({"loss": float(step)}))
             raise KeyboardInterrupt
 
         with pytest.raises(KeyboardInterrupt):
@@ -439,7 +439,7 @@ class TestChunks:
 
         @ravex.train_loop(backend="torch_save", checkpoint_every=5)
         def second():
-            loop(3, lambda step, _m: ravex.log_metrics({"loss": step + 100.0}))
+            loop(3, lambda step, _m: ravex.log({"loss": step + 100.0}))
 
         second()
         # As a Worker would list them: full object keys, forward slashes.
@@ -580,7 +580,7 @@ def test_node_segments_do_not_cut_the_model_series(tmp_path, monkeypatch):
 def test_a_single_process_run_has_no_node_series(storage):
     @ravex.train_loop(backend="torch_save", checkpoint_every=10_000)
     def train():
-        loop(3, lambda step, _m: ravex.log_metrics({"train/loss": 1.0}))
+        loop(3, lambda step, _m: ravex.log({"train/loss": 1.0}))
 
     train()
     history = ravex.metrics.read(str(storage))
@@ -611,7 +611,7 @@ def test_a_node_logs_into_the_round_and_into_its_own_line(storage):
         runtime = get_runtime(create=False)
         runtime._round_means = means
         runtime._metrics.node = True
-        loop(3, lambda step, _m: ravex.log_metrics({"train/loss": float(step), "w": torch.arange(4.0)}))
+        loop(3, lambda step, _m: ravex.log({"train/loss": float(step), "w": torch.arange(4.0)}))
 
     train()
     assert means.take()["train/loss"] == [2.0, 3]

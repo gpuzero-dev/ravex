@@ -817,7 +817,7 @@ class RavexConfig:
     #: runs are not asked to prove anything. See ``ravex._audit`` (GPU-93).
     audit_log: bool = False
 
-    #: Write what ``ravex.log_metrics`` is given, and the metrics Ravex takes
+    #: Write what ``ravex.log`` is given, and the metrics Ravex takes
     #: on its own, to ``metrics/`` in the store. See ``ravex._metrics``
     #: (GPU-147). On by default: a metric nobody logged costs nothing, and the
     #: automatic ones are one small record every ``metrics_every`` steps.

@@ -1,6 +1,6 @@
 """Metrics a run logs, written into its store (GPU-147).
 
-``ravex.log_metrics({"train/loss": loss})`` is the whole API, and what it asks
+``ravex.log({"train/loss": loss})`` is the whole API, and what it asks
 of the training loop is nothing that waits on the GPU. Reading a CUDA tensor
 back to the host synchronises the stream: a logger that calls ``.item()`` on
 the training thread turns every logged step into a stall, and the stall shows
@@ -148,7 +148,7 @@ def prepare(key: str, value: Any) -> Any:
             ) from None
         return prepare(key, tensor)
     raise TypeError(
-        "metric %r is a %s; log_metrics takes numbers, tensors, and sequences "
+        "metric %r is a %s; ravex.log takes numbers, tensors, and sequences "
         "or arrays of numbers" % (key, type(value).__name__)
     )
 
@@ -848,7 +848,7 @@ class MetricsSession:
 def prepare_all(values: Mapping[str, Any]) -> Dict[str, Any]:
     if not isinstance(values, Mapping):
         raise TypeError(
-            "log_metrics takes a mapping of name to value, got %s" % type(values).__name__
+            "ravex.log takes a mapping of name to value, got %s" % type(values).__name__
         )
     prepared: Dict[str, Any] = {}
     for key, value in values.items():

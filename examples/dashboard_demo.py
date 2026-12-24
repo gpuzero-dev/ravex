@@ -4,7 +4,7 @@
     python examples/dashboard_demo.py --root runs --live watch-me   # keeps one going
 
 Nothing here is platform-specific: it is a training loop with
-``@ravex.train_loop`` and a few ``ravex.log_metrics`` calls. It exists because
+``@ravex.train_loop`` and a few ``ravex.log`` calls. It exists because
 a dashboard with nothing in it teaches nobody anything, and because the runs it
 makes are the ones worth looking at - a good one, one whose learning rate is far
 too high, and one killed between checkpoints and resumed.
@@ -81,7 +81,7 @@ def train(store: str, *, lr: float, width: int, steps: int, seed: int, pace: flo
             schedule.step()
 
             step = ravex.step()
-            ravex.log_metrics(
+            ravex.log(
                 {
                     "train/loss": loss,
                     "train/accuracy": (logits.argmax(1) == target).float().mean(),
@@ -91,7 +91,7 @@ def train(store: str, *, lr: float, width: int, steps: int, seed: int, pace: flo
             if step % 25 == 0:
                 with torch.no_grad():
                     predicted = model(holdout)
-                    ravex.log_metrics(
+                    ravex.log(
                         {
                             "eval/loss": loss_fn(predicted, holdout_labels),
                             "eval/accuracy": (predicted.argmax(1) == holdout_labels).float().mean(),
@@ -157,7 +157,7 @@ def main() -> None:
             loss.backward()
             optimizer.step()
             # Diverging on purpose: these are the points that must not be drawn.
-            ravex.log_metrics({"train/loss": loss * 3 + 1.0})
+            ravex.log({"train/loss": loss * 3 + 1.0})
         raise KeyboardInterrupt
 
     try:

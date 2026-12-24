@@ -127,7 +127,7 @@ def main() -> None:
             loss.backward()
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
-            ravex.log_metrics({"train/loss": loss.detach()})
+            ravex.log({"train/loss": loss.detach()})
             torch.cuda.synchronize()
             times.append((ravex.step(), (time.perf_counter() - started) * 1000.0))
 

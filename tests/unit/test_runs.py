@@ -193,7 +193,7 @@ def test_metrics_and_the_document_agree_on_the_step(storage):
     @ravex.train_loop(backend="torch_save", checkpoint_every=2)
     def train():
         tiny(4)
-        ravex.log_metrics({"loss": 1.0})
+        ravex.log({"loss": 1.0})
 
     train()
     history = ravex.metrics.read(str(storage))

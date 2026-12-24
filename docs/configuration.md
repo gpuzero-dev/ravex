@@ -71,7 +71,7 @@ and **Advanced, storage engine, and diagnostics**. All keys remain flat in
 
 | Key | Env var | Default | What it does |
 |---|---|---|---|
-| `metrics` | `RAVEX_METRICS` | `true` | Write what `ravex.log_metrics` is given, and the metrics Ravex takes on its own, to `metrics/` in the store. See [Metrics](#metrics). |
+| `metrics` | `RAVEX_METRICS` | `true` | Write what `ravex.log` is given, and the metrics Ravex takes on its own, to `metrics/` in the store. See [Metrics](#metrics). |
 | `metrics_every` | `RAVEX_METRICS_EVERY` | `10` | Steps between two records of the automatic step metrics: learning rate per param group, time per step, and the gradient norm. |
 | `training_metrics` | `RAVEX_TRAINING_METRICS` | `true` | Take the gradient norm and the parameter histograms on Ravex's own, from the parameters the optimizer steps. `false` leaves the learning rate and time per step. See [Metrics](#metrics). |
 | `histograms_every` | `RAVEX_HISTOGRAMS_EVERY` | `200` | Steps between two histograms of the weights and gradients of the largest parameters. `0` turns them off. |
@@ -870,10 +870,10 @@ stopped whatever the state says. Only rank 0 writes these files, and like
 ### Metrics
 
 ```python
-ravex.log_metrics({"train/loss": loss, "train/acc": acc})   # at Ravex's step
-ravex.log_metrics({"eval/loss": v}, step=1200)               # at a step you choose
+ravex.log({"train/loss": loss, "train/acc": acc})   # at Ravex's step
+ravex.log({"eval/loss": v}, step=1200)               # at a step you choose
 
-@ravex.log_metrics                                           # logs what it returns
+@ravex.log                                           # logs what it returns
 def evaluate():
     return {"eval/loss": ..., "eval/acc": ...}
 ```
@@ -929,7 +929,7 @@ CPU and RAM need `psutil`.
   ids' first dimension, over the same time.
 - `train/ppl` and `val/ppl`: `exp` of what the script logs as `train/loss` and
   `val/loss`, at the same steps. Ravex does not see the loss on its own, so
-  these come only with the script's `log_metrics`; log the loss under those
+  these come only with the script's `ravex.log`; log the loss under those
   two names. In a multi-node run the model's series has the perplexity of the
   mean loss.
 

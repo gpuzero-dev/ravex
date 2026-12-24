@@ -266,7 +266,7 @@ def logged_to(total, lr=0.1):
         loss.backward()
         optimizer.step()
         optimizer.zero_grad()
-        ravex.log_metrics({"train/loss": loss})
+        ravex.log({"train/loss": loss})
 
 
 class TestReadingALineage:
