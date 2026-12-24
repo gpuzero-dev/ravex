@@ -123,6 +123,24 @@ class _FakeStore:
             return self._data.pop(key, None) is not None
 
 
+def _run_as_ranks(*threads: threading.Thread) -> None:
+    """Run the threads as the ranks they are named after.
+
+    Patched once, around all of them: ``patch`` swaps a module global, so one
+    in each thread gives both the rank of whichever patched last, and each then
+    waits for an answer nobody posts.
+    """
+
+    def context() -> tuple[bool, int, int]:
+        return True, int(threading.current_thread().name), len(threads)
+
+    with patch("ravex._oom._distributed_context", context):
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+
 @pytest.fixture(autouse=True)
 def _clean_runtime():
     yield
@@ -481,20 +499,14 @@ def test_two_rank_coordination_via_fake_store():
             rt.registry.register_model(model)
             rt.registry.register_optimizer(opt)
             ctrl = OOMRecoveryController(rt)
-            with (
-                patch("ravex._oom._distributed_context", return_value=(True, rank, 2)),
-                patch.object(ctrl, "_store", return_value=store),
-            ):
+            with patch.object(ctrl, "_store", return_value=store):
                 results[rank] = ctrl.coordinate_recovery(local_phase, shortfall)
         except BaseException as exc:
             errors.append(exc)
 
-    t0 = threading.Thread(target=worker, args=(0, "idle", 0))
-    t1 = threading.Thread(target=worker, args=(1, "optimizer_step", 512 * 1024**2))
-    t0.start()
-    t1.start()
-    t0.join(timeout=10)
-    t1.join(timeout=10)
+    t0 = threading.Thread(target=worker, name="0", args=(0, "idle", 0))
+    t1 = threading.Thread(target=worker, name="1", args=(1, "optimizer_step", 512 * 1024**2))
+    _run_as_ranks(t0, t1)
 
     assert not errors
     assert results[0] == results[1]
@@ -519,20 +531,14 @@ def test_two_rank_step_mismatch_forces_disk_rollback():
             rt.registry.register_model(model)
             rt.registry.register_optimizer(opt)
             ctrl = OOMRecoveryController(rt)
-            with (
-                patch("ravex._oom._distributed_context", return_value=(True, rank, 2)),
-                patch.object(ctrl, "_store", return_value=store),
-            ):
+            with patch.object(ctrl, "_store", return_value=store):
                 results[rank] = ctrl.coordinate_recovery(local_phase, 0)
         except BaseException as exc:
             errors.append(exc)
 
-    t0 = threading.Thread(target=worker, args=(0, 3, "idle"))
-    t1 = threading.Thread(target=worker, args=(1, 2, "backward"))
-    t0.start()
-    t1.start()
-    t0.join(timeout=10)
-    t1.join(timeout=10)
+    t0 = threading.Thread(target=worker, name="0", args=(0, 3, "idle"))
+    t1 = threading.Thread(target=worker, name="1", args=(1, 2, "backward"))
+    _run_as_ranks(t0, t1)
 
     assert not errors
     assert results[0] == results[1]
