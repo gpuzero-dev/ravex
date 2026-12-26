@@ -55,6 +55,7 @@ silently downgraded.
 | `sync_prefix` | `MoonclipManager.sync_prefix` | Telemetry does not use prefix upload |
 | `describe_snapshot` | `MoonclipManager.describe` | `fingerprint()` returns `(None, "unavailable")` |
 | `merge_now` | `MoonclipManager.merge_now` | `consolidate()` flushes without forcing a merge |
+| `keep_every` | `MoonclipManager.compact`, of the same release | `keep_every` is not passed, with a warning: no checkpoint is kept for good |
 | `device_staging` | `flatten_state_dict` accepts `as_tensors` | `prefers_device_tensors = False`; flattens without `as_tensors=True` |
 
 Run `ravex status` to inspect the negotiated capability summary in the

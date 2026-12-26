@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`keep_every` keeps a full checkpoint every so many steps for good
+  (GPU-646)**, to fork from later. Off by default. It needs the Moonclip after
+  0.5.0; with an older one it says so and keeps none.
+
 ## 0.24.0 — 2026-12-26
 
 ### Added

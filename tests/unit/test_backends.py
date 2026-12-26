@@ -314,6 +314,30 @@ def test_moonclip_keeps_a_window_of_checkpoint_every_steps(tmp_path):
 
 
 @pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
+@pytest.mark.parametrize("delta", [True, False])
+def test_keep_every_keeps_its_steps_whatever_retention_drops(tmp_path, caplog, delta):
+    """GPU-646: to fork from the middle of a run, a point of it has to be there."""
+    from ravex._backends import MoonclipBackend
+
+    config = make_config(tmp_path, backend="moonclip", checkpoint_every=4, keep_last=2, delta=delta)
+    config.keep_every = 6
+    backend = MoonclipBackend(config)
+    for step in range(1, 25) if delta else range(4, 25, 4):
+        backend.save(step, sample_state(step), {"step": str(step)})
+    backend.flush()
+    steps = backend.known_steps()
+    if backend.capabilities.keep_every:
+        # At the step, or at the first checkpoint after it.
+        kept = {6, 12, 18, 24} if delta else {8, 12, 20, 24}
+        assert kept <= set(steps)
+        assert all(backend.load_step(step)["step"] == step for step in kept)
+    else:
+        assert "needs a newer Moonclip" in caplog.text
+    assert len(steps) < 10
+    backend.close()
+
+
+@pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
 def test_moonclip_says_which_checkpoints_are_deltas_and_what_each_weighs(tmp_path):
     """The list the platform shows (GPU-382): the same steps as
     `known_steps`, each with whether it is a delta and its size in the store.

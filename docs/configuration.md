@@ -32,6 +32,7 @@ and **Advanced, storage engine, and diagnostics**. All keys remain flat in
 | `max_steps` | `RAVEX_MAX_STEPS` | `null` | Hard stop, in optimizer steps. See [Step budgets](#step-budgets). |
 | `backend` | `RAVEX_BACKEND` | `moonclip` | `moonclip` or `torch_save`; another name is reported and read as `moonclip`. Falls back to `torch_save` if Moonclip is missing, or will not open a store that is still empty; on a store with checkpoints in it the run stops. |
 | `storage` | `RAVEX_STORAGE_*` | `local` (`./checkpoints`) | Where checkpoints go (`local`, `s3`, or `r2`). |
+| `keep_every` | `RAVEX_KEEP_EVERY` | `0` | Moonclip only: keep for good a full checkpoint every this many steps, to fork from later. The first save at or past each multiple is written as a full and pinned, whatever `keep_last` and the window drop. Each weighs a whole checkpoint. `0` keeps none. |
 | `keep_last` | `RAVEX_KEEP_LAST` | `5` | Checkpoints to retain. Older ones are deleted. With Moonclip and `delta` on, where `checkpoint_every` is the window, the most a window may hold instead, in fulls' worth of bytes. |
 | `resume` | `RAVEX_RESUME` | `true` | Look for an existing checkpoint at startup. Set false to always start clean. |
 | `checkpoint_on_exit` | `RAVEX_CHECKPOINT_ON_EXIT` | `true` | Take a final checkpoint when the process exits normally or on SIGTERM. |
@@ -504,8 +505,8 @@ step goes up by 5-8%.
 
 The store keeps a **window** of the last `checkpoint_every` steps, by age, with
 the full they stand on; the bucket mirrors it. A step that slid out of the
-window is gone: to keep points further back, set `delta: false`, which writes a
-full every `checkpoint_every` and keeps `keep_last` of them. A machine lost
+window is gone: to keep points further back, set `keep_every`, or `delta: false`,
+which writes a full every `checkpoint_every` and keeps `keep_last` of them. A machine lost
 between two syncs costs up to `checkpoint_every` steps, and at most that.
 
 ### The write path

@@ -339,6 +339,8 @@ class MoonclipCapabilities:
     describe_snapshot: bool
     merge_now: bool
     device_staging: bool
+    #: Fulls kept for good every so many steps (GPU-646).
+    keep_every: bool = False
     missing_core: Tuple[str, ...] = ()
 
     def missing_required(self) -> List[str]:
@@ -363,6 +365,7 @@ class MoonclipCapabilities:
             "describe_snapshot",
             "merge_now",
             "device_staging",
+            "keep_every",
         )
         return sorted(name for name in names if getattr(self, name))
 
@@ -426,6 +429,9 @@ def probe_moonclip_capabilities(moonclip: Any = None) -> Optional[MoonclipCapabi
         describe_snapshot=_has_mgr("describe"),
         merge_now=_has_mgr("merge_now"),
         device_staging=_accepts_kwarg(flatten_fn, "as_tensors", default_if_opaque=meets_floor),
+        # The same release brought both, and a constructor's arguments cannot
+        # be asked of an extension type.
+        keep_every=_has_mgr("compact"),
         missing_core=tuple(missing),
     )
 
@@ -596,6 +602,14 @@ class MoonclipBackend(CheckpointBackend):
         storage = config.storage
         kwargs = dict(self._common)
         self.saves_every_step = False
+        if config.keep_every:
+            if self.capabilities is None or self.capabilities.keep_every:
+                kwargs["keep_every"] = config.keep_every
+            else:
+                logger.warning(
+                    "keep_every=%d needs a newer Moonclip than %s: no checkpoint is kept for good",
+                    config.keep_every, getattr(self._moonclip, "__version__", "this one"),
+                )
         if full:
             # No dedicated switch in Moonclip: a full snapshot on every step is
             # exactly "delta disabled".

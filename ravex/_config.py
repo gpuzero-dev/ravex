@@ -304,6 +304,10 @@ class RavexConfig:
     compression: str = "zstd"
     compression_level: int = 3
     keep_last: int = 5
+    #: Keep for good a full checkpoint every this many steps (GPU-646), to fork
+    #: from later: ``keep_last`` and the window drop the others as the run goes
+    #: on. 0 keeps none. Moonclip's to do: this is handed to it as it is.
+    keep_every: int = 0
 
     # What precision each part of the checkpoint is stored at.
     #
@@ -1031,6 +1035,8 @@ class RavexConfig:
             self.compression_level = _as_int(value, self.compression_level)
         if (value := get("KEEP_LAST")) is not None:
             self.keep_last = _as_int(value, self.keep_last)
+        if (value := get("KEEP_EVERY")) is not None:
+            self.keep_every = _as_int(value, self.keep_every)
         if (value := get("SAVE_DTYPE")) is not None:
             self.save_dtype = _save_dtype_from_env(value)
         if (value := get("REPLICATE_EVERY")) is not None:
@@ -1407,6 +1413,8 @@ class RavexConfig:
             self.full_every = 0
         if self.keep_last < 1:
             self.keep_last = 1
+        if self.keep_every < 0:
+            self.keep_every = 0
         if self.replicate_every < 0:
             self.replicate_every = 0
         if self.emergency_check_every < 1:
@@ -1762,6 +1770,7 @@ CONFIG_TIERS: Dict[str, Tuple[str, ...]] = {
         "backend",
         "storage",
         "keep_last",
+        "keep_every",
         "resume",
         "checkpoint_on_exit",
     ),
