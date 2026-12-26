@@ -315,7 +315,7 @@ def test_moonclip_keeps_a_window_of_checkpoint_every_steps(tmp_path):
 
 @pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
 @pytest.mark.parametrize("delta", [True, False])
-def test_keep_every_keeps_its_steps_whatever_retention_drops(tmp_path, caplog, delta):
+def test_keep_every_keeps_its_steps_whatever_retention_drops(tmp_path, delta):
     """GPU-646: to fork from the middle of a run, a point of it has to be there."""
     from ravex._backends import MoonclipBackend
 
@@ -326,13 +326,10 @@ def test_keep_every_keeps_its_steps_whatever_retention_drops(tmp_path, caplog, d
         backend.save(step, sample_state(step), {"step": str(step)})
     backend.flush()
     steps = backend.known_steps()
-    if backend.capabilities.keep_every:
-        # At the step, or at the first checkpoint after it.
-        kept = {6, 12, 18, 24} if delta else {8, 12, 20, 24}
-        assert kept <= set(steps)
-        assert all(backend.load_step(step)["step"] == step for step in kept)
-    else:
-        assert "needs a newer Moonclip" in caplog.text
+    # At the step, or at the first checkpoint after it.
+    kept = {6, 12, 18, 24} if delta else {8, 12, 20, 24}
+    assert kept <= set(steps)
+    assert all(backend.load_step(step)["step"] == step for step in kept)
     assert len(steps) < 10
     backend.close()
 
@@ -555,7 +552,7 @@ class TestMoonclipFloor:
         assert tuple(int(part) for part in declared.groups()) == MOONCLIP_FLOOR
 
     @pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
-    @pytest.mark.parametrize("version", ["0.1.2", "0.3.9", "0.4.13", "garbage", None])
+    @pytest.mark.parametrize("version", ["0.1.2", "0.3.9", "0.5.0", "garbage", None])
     def test_an_old_or_unreadable_moonclip_is_refused_not_replaced(self, tmp_path, monkeypatch, version):
         from ravex._backends import MoonclipTooOld
 
@@ -564,7 +561,7 @@ class TestMoonclipFloor:
             get_backend(make_config(tmp_path, backend="moonclip"))
 
     @pytest.mark.skipif(not HAVE_MOONCLIP, reason="moonclip not installed")
-    @pytest.mark.parametrize("version", ["0.5.0", "0.5.1.dev0", "1.0.0"])
+    @pytest.mark.parametrize("version", ["0.6.0", "0.6.1.dev0", "1.0.0"])
     def test_the_floor_or_later_is_used(self, tmp_path, monkeypatch, version):
         self._claiming(monkeypatch, version)
         backend = get_backend(make_config(tmp_path, backend="moonclip"))

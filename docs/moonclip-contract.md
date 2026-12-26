@@ -8,7 +8,7 @@ forcing a `MOONCLIP_FLOOR` bump for every additive feature.
 
 | Constant | Current value | Purpose |
 | --- | --- | --- |
-| `MOONCLIP_FLOOR` | `(0, 5, 0)` | Hard minimum version enforced at activation and backend construction (`MoonclipTooOld`). Matches `ravex[moonclip]` in `pyproject.toml`. |
+| `MOONCLIP_FLOOR` | `(0, 6, 0)` | Hard minimum version enforced at activation and backend construction (`MoonclipTooOld`). Matches `ravex[moonclip]` in `pyproject.toml`. |
 | `MOONCLIP_PROTOCOL_VERSION` | `1` | Incompatible wire/API protocol generation. Optional `moonclip.PROTOCOL_VERSION` (int) overrides the inferred default. |
 
 Bumping `MOONCLIP_FLOOR` is reserved for security fixes, incompatible store
@@ -55,7 +55,6 @@ silently downgraded.
 | `sync_prefix` | `MoonclipManager.sync_prefix` | Telemetry does not use prefix upload |
 | `describe_snapshot` | `MoonclipManager.describe` | `fingerprint()` returns `(None, "unavailable")` |
 | `merge_now` | `MoonclipManager.merge_now` | `consolidate()` flushes without forcing a merge |
-| `keep_every` | `MoonclipManager.compact`, of the same release | `keep_every` is not passed, with a warning: no checkpoint is kept for good |
 | `device_staging` | `flatten_state_dict` accepts `as_tensors` | `prefers_device_tensors = False`; flattens without `as_tensors=True` |
 
 Run `ravex status` to inspect the negotiated capability summary in the

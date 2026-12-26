@@ -21,7 +21,7 @@ from ravex._config import RavexConfig, StorageConfig
 
 
 def _make_fake_moonclip(
-    version: str = "0.5.0",
+    version: str = "0.6.0",
     *,
     protocol_version: int | None = None,
     with_window: bool = True,
@@ -114,16 +114,16 @@ def test_probe_returns_none_when_moonclip_missing(monkeypatch):
 
 
 def test_probe_detects_below_floor_version():
-    mod = _make_fake_moonclip(version="0.4.9")
+    mod = _make_fake_moonclip(version="0.5.0")
     caps = probe_moonclip_capabilities(mod)
     assert caps is not None
     assert caps.meets_floor is False
     assert caps.protocol_version == 0
-    assert any("0.5.0" in item for item in caps.missing_required())
+    assert any("0.6.0" in item for item in caps.missing_required())
 
 
 def test_probe_compliant_module_reports_all_features():
-    mod = _make_fake_moonclip(version="0.5.0", protocol_version=MOONCLIP_PROTOCOL_VERSION)
+    mod = _make_fake_moonclip(version="0.6.0", protocol_version=MOONCLIP_PROTOCOL_VERSION)
     caps = probe_moonclip_capabilities(mod)
     assert isinstance(caps, MoonclipCapabilities)
     assert caps.meets_floor is True
@@ -159,7 +159,7 @@ def test_accepts_kwarg_defaults_for_opaque_signature(monkeypatch):
 
 def test_probe_partial_capabilities():
     mod = _make_fake_moonclip(
-        version="0.5.0",
+        version="0.6.0",
         with_window=False,
         with_full_kwarg=False,
         with_describe_meta=False,
@@ -180,7 +180,7 @@ def test_probe_partial_capabilities():
 
 def test_backend_degrades_cleanly_without_optional_capabilities(monkeypatch, tmp_path):
     mod = _make_fake_moonclip(
-        version="0.5.0",
+        version="0.6.0",
         with_window=False,
         with_full_kwarg=False,
         with_describe_meta=False,
@@ -215,16 +215,16 @@ def test_backend_still_refuses_below_floor(monkeypatch, tmp_path):
     cfg = RavexConfig(backend="moonclip", storage=StorageConfig(path=str(tmp_path / "ckpt")))
     with pytest.raises(MoonclipTooOld):
         MoonclipBackend(cfg)
-    assert MOONCLIP_FLOOR == (0, 5, 0)
+    assert MOONCLIP_FLOOR == (0, 6, 0)
 
 
 def test_cli_status_prints_moonclip_capabilities(monkeypatch, capsys):
     from ravex._cli import _status
 
-    mod = _make_fake_moonclip(version="0.5.0")
+    mod = _make_fake_moonclip(version="0.6.0")
     monkeypatch.setitem(__import__("sys").modules, "moonclip", mod)
     assert _status(None) == 0
     out = capsys.readouterr().out
     assert "moonclip_cap" in out
     assert "protocol=1" in out
-    assert "floor>=0.5.0 (ok)" in out
+    assert "floor>=0.6.0 (ok)" in out

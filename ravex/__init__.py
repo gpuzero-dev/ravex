@@ -45,7 +45,7 @@ from ravex._dist.membership import RunOver as _RunOver
 
 #: The version, and the only place it is written: the wheel's metadata reads it
 #: from here (``[tool.hatch.version]`` in ``pyproject.toml``) since GPU-267.
-__version__ = "0.24.0"
+__version__ = "0.25.0"
 
 #: Safety cap on consecutive in-process elastic regroups in one decorator call.
 MAX_ELASTIC_REGROUPS = 1000

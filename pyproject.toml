@@ -134,7 +134,9 @@ dependencies = ["PyYAML>=5.1"]
 #            0.5.0 since GPU-617: 0.4.11 seals pins.json, which an older one
 #            cannot read, and the sync copies a pack a piece at a time
 #            instead of holding it whole on a node short of memory.
-moonclip = ["moonclip>=0.5.0"]
+#            0.6.0 since GPU-644: keep_every, and compact() for a run that
+#            is over.
+moonclip = ["moonclip>=0.6.0"]
 dev = ["pytest>=7", "numpy"]
 
 [project.urls]

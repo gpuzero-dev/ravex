@@ -281,8 +281,9 @@ _PREFIX = "ravex"
 #: the last checkpoint of a run asks for (GPU-597). 0.5.0 (GPU-617): from 0.4.11
 #: a store's pins are sealed, and an older one fails on them; its sync copies a
 #: pack a piece at a time, where an older one held it whole in memory beside
-#: the run.
-MOONCLIP_FLOOR = (0, 5, 0)
+#: the run. 0.6.0 (GPU-644, GPU-646) has ``keep_every``, and reduces the store
+#: of a run that is over to its last checkpoint.
+MOONCLIP_FLOOR = (0, 6, 0)
 
 #: Explicit contract version between Ravex and Moonclip. Bumped only on
 #: incompatible changes; additive features are negotiated via
@@ -340,7 +341,6 @@ class MoonclipCapabilities:
     merge_now: bool
     device_staging: bool
     #: Fulls kept for good every so many steps (GPU-646).
-    keep_every: bool = False
     missing_core: Tuple[str, ...] = ()
 
     def missing_required(self) -> List[str]:
@@ -365,7 +365,6 @@ class MoonclipCapabilities:
             "describe_snapshot",
             "merge_now",
             "device_staging",
-            "keep_every",
         )
         return sorted(name for name in names if getattr(self, name))
 
@@ -431,7 +430,6 @@ def probe_moonclip_capabilities(moonclip: Any = None) -> Optional[MoonclipCapabi
         device_staging=_accepts_kwarg(flatten_fn, "as_tensors", default_if_opaque=meets_floor),
         # The same release brought both, and a constructor's arguments cannot
         # be asked of an extension type.
-        keep_every=_has_mgr("compact"),
         missing_core=tuple(missing),
     )
 
@@ -603,13 +601,7 @@ class MoonclipBackend(CheckpointBackend):
         kwargs = dict(self._common)
         self.saves_every_step = False
         if config.keep_every:
-            if self.capabilities is None or self.capabilities.keep_every:
-                kwargs["keep_every"] = config.keep_every
-            else:
-                logger.warning(
-                    "keep_every=%d needs a newer Moonclip than %s: no checkpoint is kept for good",
-                    config.keep_every, getattr(self._moonclip, "__version__", "this one"),
-                )
+            kwargs["keep_every"] = config.keep_every
         if full:
             # No dedicated switch in Moonclip: a full snapshot on every step is
             # exactly "delta disabled".
