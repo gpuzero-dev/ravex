@@ -1,11 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.24.0 — 2026-12-26
+
+### Added
+
+- **Recovery from a GPU out-of-memory error in the middle of a run (GPU-591),
+  on by default.** The ranks agree on it, turn on activation checkpointing,
+  then optimizer state on the CPU, and carry on, on the same machine. Splitting
+  the batch is opt-in (`split_on_oom=True`). Batches whose gradients were lost
+  are drawn again, a whole accumulation cycle included. An OOM inside
+  `optimizer.step()` goes back to the last checkpoint on disk. When nothing is
+  left to try the run stops, with the reason in `status.json`. Turn it off with
+  `oom_recovery=False`. Measured on the CPU with simulated OOMs, not yet on a
+  GPU. See `docs/configuration.md`.
+- With `oom_recovery` on, Ravex sets
+  `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` when no allocator setting
+  is given, and warns in the first three steps when less than
+  `oom_memory_margin` (10%) of the GPU's memory is free.
 
 ### Changed
 
 - **`ravex.log_metrics` is now `ravex.log`.** Same arguments, same decorator
   form. The old name still works, so no script has to change.
+
+### Fixed
+
+- A node whose gather from its peers failed no longer proposes a round of its
+  own, which could split it from the nodes still alive (GPU-568).
 
 ## 0.23.0 — 2026-12-20
 
