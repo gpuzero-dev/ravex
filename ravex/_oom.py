@@ -19,8 +19,8 @@ the same machine instead of crashing:
 
 Phase safety:
 - OOM during ``forward`` or ``backward`` leaves weights and optimizer state
-  untouched: Ravex rewinds consumed samplers by one batch, restores the
-  pre-batch RNG snapshot, clears gradients and allocator cache, captures live
+  untouched: Ravex rewinds consumed samplers to the first batch whose gradients
+  no step has applied yet, restores the RNG from before it, clears gradients and allocator cache, captures live
   state in memory, and re-enters the ``train_loop`` on the next rung.
 - OOM during ``optimizer_step`` may have partially updated weights or moments:
   Ravex NEVER saves an exit checkpoint and NEVER resumes from in-memory state.
@@ -428,7 +428,11 @@ class OOMRecoveryController:
         self._piece: int = 0
         self._pieces_total: int = 1
         self._pre_batch_rng: Optional[Dict[str, Any]] = None
+        #: One entry per batch drawn since the gradients were last empty: with
+        #: gradient accumulation a recovery drops all of them, so it has to
+        #: draw all of them again.
         self._batch_consumed_loaders: List[Any] = []
+        self._grads_held: bool = False
         self._last_batch_size: Optional[int] = None
         self._headroom_warned: bool = False
         self._ac_applied: bool = False
@@ -500,13 +504,31 @@ class OOMRecoveryController:
         """Record that ``optimizer.step()`` completed for this iteration."""
         self.phase = "idle"
         self.reset_piece()
+        self._grads_held = False
+        # These batches are in the weights: an OOM from here on repeats none.
+        self._batch_consumed_loaders = []
+        self._pre_batch_rng = None
+
+    def note_backward(self) -> None:
+        """Record that gradients wait for a step the next batches may still add to."""
+        self._grads_held = True
+
+    def note_zero_grad(self) -> None:
+        """Record that the gradients were dropped, by a step or without one."""
+        self._grads_held = False
 
     def note_batch_start(self, batch: Any, tracked_sampler: Any = None) -> None:
         """Snapshot batch size, sampler reference, and RNG before a batch runs."""
         size = batch_size_of(batch)
         if size is not None:
             self._last_batch_size = size
-        self._batch_consumed_loaders = [tracked_sampler] if tracked_sampler is not None else []
+        self.phase = "forward"
+        drawn = [tracked_sampler] if tracked_sampler is not None else []
+        if self._grads_held:
+            # Mid-accumulation: the RNG to go back to is the first batch's.
+            self._batch_consumed_loaders += drawn
+            return
+        self._batch_consumed_loaders = drawn
         if self._rt.config.oom_recovery and self._rt.config.track_rng:
             try:
                 import torch
@@ -516,7 +538,6 @@ class OOMRecoveryController:
                 self._pre_batch_rng = None
         else:
             self._pre_batch_rng = None
-        self.phase = "forward"
 
     def check_startup_headroom(self) -> None:
         """Warn once during steps 1-3 if CUDA peak memory leaves thin headroom."""

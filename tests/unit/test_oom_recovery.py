@@ -238,6 +238,51 @@ def test_backward_oom_enables_activation_checkpointing_bit_identical(tmp_path):
     assert status["oom_rungs"] == ["activation_checkpointing"]
 
 
+@pytest.mark.parametrize("oom_at", [8, 9, 11])
+def test_oom_while_accumulating_repeats_the_whole_cycle(tmp_path, oom_at):
+    """The gradients of the batches before the OOM are dropped with it, so
+    those batches have to come back too, at the start of a cycle."""
+    ds = _make_dataset(48)
+
+    def run_once(store_dir: Path, inject: bool) -> dict[str, torch.Tensor]:
+        state = {"fired": False, "drawn": 0, "params": {}}
+
+        @ravex.train_loop(
+            backend="torch_save",
+            storage={"path": str(store_dir)},
+            checkpoint_every=100,
+            max_steps=6,
+            resume=False,
+            announce=False,
+            metrics=False,
+        )
+        def train():
+            torch.manual_seed(7)
+            model = _make_block_model()
+            opt = torch.optim.AdamW(model.parameters(), lr=1e-2)
+            for i, (x, y) in enumerate(DataLoader(ds, batch_size=2, shuffle=False)):
+                drawn, state["drawn"] = state["drawn"], state["drawn"] + 1
+                if inject and drawn == oom_at and not state["fired"]:
+                    state["fired"] = True
+                    raise torch.OutOfMemoryError("CUDA out of memory.")
+                # Dropout, so that a wrong RNG shows in the weights as well.
+                out = F.dropout(model(x), 0.5)
+                (F.mse_loss(out, y) / 4).backward()
+                if (i + 1) % 4 == 0:
+                    opt.step()
+                    opt.zero_grad()
+            state["params"] = _snapshot_params(model)
+
+        train()
+        assert state["fired"] == inject
+        return state["params"]
+
+    baseline = run_once(tmp_path / "base", inject=False)
+    recovered = run_once(tmp_path / "rec", inject=True)
+    for name in baseline:
+        assert _rel_diff(baseline[name], recovered[name]) < 1e-12
+
+
 def test_optimizer_step_oom_rolls_back_to_disk_checkpoint(tmp_path, monkeypatch):
     ds = _make_dataset(24)
 

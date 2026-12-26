@@ -340,6 +340,7 @@ def _patch_oom_hooks(patches: PatchSet, runtime, torch) -> None:
                 oom.leave_phase()
             raise
         oom.leave_phase()
+        oom.note_backward()
         return result
 
     patches.apply(torch.Tensor, "backward", patched_backward)
@@ -350,6 +351,7 @@ def _patch_oom_hooks(patches: PatchSet, runtime, torch) -> None:
     def patched_zero_grad(self, set_to_none: bool = True):
         if runtime.oom.should_suppress_zero_grad():
             return None
+        runtime.oom.note_zero_grad()
         return orig_zero_grad(self, set_to_none=set_to_none)
 
     patches.apply(torch.optim.Optimizer, "zero_grad", patched_zero_grad)

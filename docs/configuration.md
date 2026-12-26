@@ -141,8 +141,9 @@ rung supported by all ranks:
    with no checkpoint on disk), Ravex stops cleanly and records structured
    diagnostics under `failure` in `status.json`.
 
-OOM during `forward`/`backward` rewinds the sampler by one batch, restores the
-pre-batch RNG, captures live state in memory, and re-enters `train_loop` on the
+OOM during `forward`/`backward` rewinds the sampler to the first batch that no
+optimizer step has used yet (with gradient accumulation, the first of the
+cycle), restores the RNG from before it, captures live state in memory, and re-enters `train_loop` on the
 next rung. OOM during `optimizer.step()` never saves an exit checkpoint and
 never resumes from in-memory state: it rolls back to the last checkpoint on
 disk.
