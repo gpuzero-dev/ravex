@@ -8,6 +8,12 @@
   can find the ranks one step apart. The final checkpoint was written, but the
   resume went back to the last periodic one, up to `checkpoint_every` steps
   earlier, because not every rank had its random state for the final step.
+- **A run stopped or failed inside an iteration no longer skips a batch.** The
+  final checkpoint counted the batches read since the last `optimizer.step()` as
+  trained, so the resume went on from the next one; with gradient accumulation
+  it could skip several. It now reads them again, with the random state they
+  had. This covers a `DataLoader` whose position Ravex counts, not one with a
+  `state_dict()` of its own.
 
 ## 0.25.1 — 2026-12-27
 

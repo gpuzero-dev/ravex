@@ -134,6 +134,9 @@ class ObjectRegistry:
         #: The RNG at the last two iteration tops, with their steps: see
         #: :meth:`rng_around_stop`.
         self._rng_at_tops: deque = deque(maxlen=2)
+        #: The batches drawn since the last counted step, by the sampler they
+        #: came from, with that step: see :meth:`give_back_untrained`.
+        self._drawn: Tuple[int, Dict[Any, int]] = (-1, {})
 
         # Strong references to what the last checkpoint saw. See `pin_live`.
         self._pinned: tuple = ()
@@ -690,10 +693,47 @@ class ObjectRegistry:
 
     def keep_rng_at_top(self) -> None:
         """Remember the RNG a checkpoint of this step holds, at the top of the
-        next iteration, for :meth:`rng_around_stop`."""
+        next iteration, for :meth:`rng_around_stop` and
+        :meth:`give_back_untrained`.
+
+        Once a batch is drawn the step's record is settled: the tops after it
+        are those of the other micro-batches of an accumulated step."""
+        if self._drawn[0] == self.step_count:
+            return
         if self._rng_at_tops and self._rng_at_tops[-1][0] == self.step_count:
             self._rng_at_tops.pop()
         self._rng_at_tops.append((self.step_count, self.rng_for_checkpoint()))
+
+    def note_batch_drawn(self, tracked: Any) -> None:
+        """Count a batch the loop has drawn, as not trained on until the next
+        step is counted. ``tracked`` is None for a loader whose position
+        Ravex does not count."""
+        if self._drawn[0] != self.step_count:
+            self._drawn = (self.step_count, {})
+        if tracked is not None:
+            self._drawn[1][tracked] = self._drawn[1].get(tracked, 0) + 1
+
+    def give_back_untrained(self) -> None:
+        """Put data and RNG back to where the last counted step left them.
+
+        For the final checkpoint only: every other one is taken at the top of
+        an iteration, but a Ctrl-C or an error lands anywhere in it. The
+        batches drawn since the last step are not in the weights, and their
+        gradients are not saved, so the resume has to draw them again; saved
+        as taken, they were skipped.
+
+        A loader with a ``state_dict()`` of its own can't be put back: it has
+        no way to undo a batch, and asking for its state at every step costs
+        what its author made it cost.
+        """
+        step, drawn = self._drawn
+        if step != self.step_count or not drawn:
+            return
+        for tracked, batches in drawn.items():
+            tracked.give_back(batches)
+        self._drawn = (-1, {})
+        if self._rng_at_tops and self._rng_at_tops[-1][0] == step:
+            self._rng_at_step = self._rng_at_tops[-1]
 
     def rng_around_stop(self) -> Dict[int, Dict[str, Any]]:
         """This rank's RNG at the steps next to the one it stopped at, by step.
@@ -804,6 +844,7 @@ class ObjectRegistry:
         self.step_count = int(state.get("step", 0))
         self._rng_at_step = None
         self._rng_at_tops.clear()
+        self._drawn = (-1, {})
 
         saved_models = state.get("models", {})
         unmatched_models = []

@@ -202,6 +202,11 @@ class TrackedSampler:
         """Record that the loop received one more batch."""
         self._consumed += 1
 
+    def give_back(self, batches: int) -> None:
+        """Count ``batches`` as never taken: the loop drew them and did not
+        train on them."""
+        self._consumed = max(0, self._consumed - batches)
+
     def advance_epoch(self) -> None:
         """Account for an epoch the user's loop never counted.
 

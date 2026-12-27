@@ -257,7 +257,4 @@ def test_ranks_stopped_a_step_apart_resume_from_the_final_checkpoint(tmp_path, b
     resumed = run(stopped, 12, "ddp", 2, "sgd", data=data)
 
     assert resumed[0] == "start %d" % (8 if after == 0 else 7)
-    if (before, data) != (0, "sampler"):
-        # Not compared there: a stop between a DataLoader's batch and its step
-        # saves the batch as trained, on one process too, whatever the ranks do.
-        assert resumed[-1] == reference[-1]
+    assert resumed[-1] == reference[-1]

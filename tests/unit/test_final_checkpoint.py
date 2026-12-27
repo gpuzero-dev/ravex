@@ -132,3 +132,80 @@ def test_a_moonclip_run_ends_on_a_full(storage):
         assert 10 not in backend.delta_steps(), "the run ended on a delta"
     finally:
         backend.close()
+
+
+def stopped_run(steps, accumulate=1, stop_at=None, where=None, error=KeyboardInterrupt):
+    """Train over a DataLoader with dropout, ten batches an epoch, and return
+    the final weights; or raise ``error`` at micro-batch ``stop_at`` of the run."""
+    out = {}
+
+    @ravex.train_loop(backend="torch_save", checkpoint_every=100, max_steps=steps)
+    def train():
+        torch.manual_seed(0)
+        model = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.Dropout(0.5), torch.nn.Linear(8, 1))
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.05)
+        data = torch.utils.data.TensorDataset(torch.randn(20, 4))
+        loader = torch.utils.data.DataLoader(data, batch_size=2, shuffle=True)
+        seen = 0
+        for _ in range(100):
+            for (inputs,) in loader:
+                seen += 1
+                if (seen, "drawn") == (stop_at, where):
+                    raise error
+                model(inputs).pow(2).mean().backward()
+                if (seen, "backward") == (stop_at, where):
+                    raise error
+                if seen % accumulate == 0:
+                    optimizer.step()
+                    optimizer.zero_grad()
+                if (seen, "stepped") == (stop_at, where):
+                    raise error
+            if ravex.step() >= steps:
+                break
+        out["weights"] = [p.detach().clone() for p in model.parameters()]
+
+    train()
+    return out.get("weights")
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+@pytest.mark.parametrize("where", ["drawn", "backward", "stepped"])
+@pytest.mark.parametrize(
+    "accumulate, stop_at",
+    [(1, 6), (1, 10), (1, 11), (2, 5), (2, 6)],
+    ids=["mid-epoch", "epoch-end", "epoch-start", "first-micro-batch", "second-micro-batch"],
+)
+def test_a_run_stopped_inside_an_iteration_trains_every_batch_once(
+    storage, accumulate, stop_at, where, error
+):
+    """A Ctrl-C or an error lands anywhere, not at the top of an iteration. The
+    batch the loop had drawn and not stepped on was saved as trained, and the
+    resume went on from the one after it."""
+    import shutil
+
+    reference = stopped_run(12, accumulate)
+    shutil.rmtree(storage)
+
+    with pytest.raises(error):
+        stopped_run(12, accumulate, stop_at, where, error)
+    resumed = stopped_run(12, accumulate)
+
+    assert all(torch.equal(a, b) for a, b in zip(reference, resumed))
+
+
+@pytest.mark.parametrize("first_stop", [6, 10])
+def test_a_second_stop_before_any_new_step_costs_nothing(storage, first_stop):
+    """The resumed run is stopped on its first batch, in the middle of an epoch
+    and right after the one a resume skips whole."""
+    import shutil
+
+    reference = stopped_run(12)
+    shutil.rmtree(storage)
+
+    with pytest.raises(KeyboardInterrupt):
+        stopped_run(12, 1, first_stop, "stepped")
+    with pytest.raises(KeyboardInterrupt):
+        stopped_run(12, 1, 1, "backward")
+    resumed = stopped_run(12)
+
+    assert all(torch.equal(a, b) for a, b in zip(reference, resumed))

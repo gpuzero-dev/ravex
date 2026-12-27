@@ -604,6 +604,7 @@ class _BatchBoundaryIterator:
         self._yielded += 1
         if self._tracked is not None:
             self._tracked.note_consumed()
+        self._runtime.registry.note_batch_drawn(self._tracked)
 
         if getattr(self._runtime.config, "oom_recovery", False):
             oom = self._runtime.oom

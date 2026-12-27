@@ -1160,7 +1160,9 @@ class RavexRuntime:
         if self._round_due:
             self._round_due = False
             self._close_outer_round()
-        if self.checkpoints._ranks_record_own_rng():
+        if self.checkpoints._ranks_record_own_rng() or (
+            self.config.track_rng and self.registry.dataloaders
+        ):
             self.registry.keep_rng_at_top()
         if self._checkpoint_due:
             self._checkpoint_due = False
@@ -2100,6 +2102,7 @@ class RavexRuntime:
                         self._last_saved_step,
                     )
                 else:
+                    self.registry.give_back_untrained()
                     self.checkpoint(final=True)
             self.registry.release_pins()
             if self.exit_state not in ("regrouping", "recovering"):

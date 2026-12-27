@@ -271,6 +271,8 @@ Python 3.11 and later, each for as long as CPython supports it.
   replayed unless the loader (e.g. `torchdata.stateful_dataloader.StatefulDataLoader`)
   or dataset exposes `state_dict()` and `load_state_dict()`, in which case Ravex
   saves and restores it natively; otherwise everything else is still restored.
+  Stopped by a Ctrl-C or an error between a batch and its `optimizer.step()`,
+  such a run skips that batch when it resumes; an index sampler is put back.
 - A sharded model gets no final checkpoint at exit, since collecting one is a
   collective and ranks stop being in lockstep at shutdown; the newest
   checkpoint is the last periodic one.
