@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The store behind `ravex rendezvous` listens only where it was told.** With
+  `RAVEX_JOB_TOKEN` or TLS it was meant to be on loopback, behind the gate, but
+  torch opened it on every interface, on a port of its own, and it answered
+  there without the token. `--host` was ignored the same way without a token.
+  Affected: outer-loop runs whose rendezvous machine has ports other machines
+  can reach. Until you upgrade, let only the rendezvous port through its
+  firewall.
+
 ## 0.25.0 — 2026-12-26
 
 ### Added

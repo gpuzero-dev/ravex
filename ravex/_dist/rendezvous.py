@@ -191,23 +191,43 @@ def _tcp_store(host: str, port: int, is_master: bool, timeout: float):
     with a message naming libuv — and ``USE_LIBUV=0``, which that message
     suggests, is not honoured when the argument is passed. The older
     implementation speaks the same protocol, so that is what they get.
+
+    A server is handed a socket already listening on ``host``. Left to open its
+    own, torch listens on every interface and takes ``host`` only as the
+    address to dial, so the store behind a gate answered other machines with no
+    token asked, on a port of its own.
     """
     # Declared only in torch's C extension, and re-exported by
     # `torch.distributed` without being listed there.
     from torch.distributed import TCPStore  # pyright: ignore[reportPrivateImportUsage]
 
-    try:
-        return TCPStore(
-            host, port, None, is_master, datetime.timedelta(seconds=timeout),
-            wait_for_workers=False,
+    def opened(**backend):
+        if not is_master:
+            return TCPStore(
+                host, port, None, False, datetime.timedelta(seconds=timeout),
+                wait_for_workers=False, **backend,
+            )
+        listener = socket.create_server(
+            (host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET, dualstack_ipv6=host == "::"
         )
+        try:
+            store = TCPStore(
+                host, listener.getsockname()[1], None, True, datetime.timedelta(seconds=timeout),
+                wait_for_workers=False, master_listen_fd=listener.fileno(), **backend,
+            )
+        except BaseException:
+            listener.close()
+            raise
+        # The store's own from here: it closes it when it goes.
+        listener.detach()
+        return store
+
+    try:
+        return opened()
     except Exception as exc:
         if "libuv" not in str(exc):
             raise
-    return TCPStore(
-        host, port, None, is_master, datetime.timedelta(seconds=timeout),
-        wait_for_workers=False, use_libuv=False,
-    )
+    return opened(use_libuv=False)
 
 
 def job_token(token: Optional[str] = None) -> Optional[bytes]:

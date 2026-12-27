@@ -15,6 +15,7 @@ train, and their loss still falls.
 """
 
 import os
+import socket
 import threading
 import time
 
@@ -55,6 +56,25 @@ def test_an_address_is_a_host_and_a_port(text, expected):
 def test_a_bad_address_is_refused_with_its_reason(text):
     with pytest.raises(ValueError):
         rendezvous.parse_address(text)
+
+
+@pytest.mark.parametrize("token", ["", "the-job-token"])
+def test_the_store_listens_only_where_it_was_told(token):
+    """torch's TCPStore listens on every interface, whatever host it is given.
+
+    So behind a gate the store itself, which asks for no token, answered other
+    machines on a port of its own. 127.0.0.2 stands for another machine: a
+    socket on every interface answers there, one on 127.0.0.1 does not.
+    """
+    server = rendezvous.serve("127.0.0.1", 0, token=token)
+    try:
+        port = server.store.port if token else server.port
+        socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        with pytest.raises(OSError):
+            socket.create_connection(("127.0.0.2", port), timeout=2).close()
+    finally:
+        if token:
+            server.close()
 
 
 def test_node_numbers_are_never_handed_out_twice(server):
