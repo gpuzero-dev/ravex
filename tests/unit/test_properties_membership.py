@@ -53,6 +53,11 @@ DEAD_DIAL = 1.0
 SPIN = 5000
 
 
+#: Store round trips the joiner makes, at most, between two looks at the run
+#: or from its round coming to entering it: what a slow store adds to a bound.
+LOOK = 20
+
+
 class BusyLoop(AssertionError):
     pass
 
@@ -87,11 +92,14 @@ class Clock:
 
 
 class Counting:
-    """The joiner's view of the store: every call counted against the clock."""
+    """The joiner's view of the store: every call counted against the clock,
+    and ``trip`` seconds long, during which the members go on passing
+    boundaries (GPU-643)."""
 
-    def __init__(self, store, clock):
+    def __init__(self, store, clock, trip=0.0):
         self.store = store
         self.clock = clock
+        self.trip = trip
         self.calls = 0
 
     def __getattr__(self, name):
@@ -102,7 +110,13 @@ class Counting:
             self.clock.spin += 1
             if self.clock.spin > SPIN:
                 raise BusyLoop("%d store calls without the clock moving" % self.clock.spin)
-            return method(*args, **kwargs)
+            if not self.trip:
+                return method(*args, **kwargs)
+            self.clock.sleep(self.trip / 2)
+            try:
+                return method(*args, **kwargs)
+            finally:
+                self.clock.sleep(self.trip / 2)
 
         return call
 
@@ -198,11 +212,15 @@ class Sim:
             self.deadline = 3.0
         self.jitter = rng.choice([0.0, 0.05, 0.2]) * self.R
         self.hiccup = rng.choice([0.0, 0.0, 0.1, 0.3])
+        # How far the joiner is from the store, up to another continent. From
+        # a generator of its own, so the histories the seeds already gave
+        # stay the ones they were.
+        self.trip = random.Random("trip %d" % seed).choice([0.0, 0.0, 0.02, 0.3])
         self.round = rng.randint(0, 6)
         self.nodes = {rank: Node(self, rank) for rank in range(self.base)}
         self.log = [
-            "base=%d R=%g deadline=%g jitter=%g hiccup=%g round=%d"
-            % (self.base, self.R, self.deadline, self.jitter, self.hiccup, self.round)
+            "base=%d R=%g deadline=%g jitter=%g hiccup=%g round=%d trip=%g"
+            % (self.base, self.R, self.deadline, self.jitter, self.hiccup, self.round, self.trip)
         ]
         self.violations = []
         self.announcements = []
@@ -296,6 +314,12 @@ class Sim:
         # at any of them took it in there, in time.
         peer, late = (int(n) for n in re.match(
             r"rank (\d+) announced that it joins at round (\d+)", str(exc)).groups())
+        if not self.store.check([_membership.SERVED_KEY % peer]):
+            self.violations.append(
+                "rank %d raised MembershipError at boundary %d over rank %d, which "
+                "never got in: a late announcement stopped a healthy member"
+                % (node.rank, k, peer)
+            )
         for when, admit, _, who in self.announcements:
             if who != peer or admit != late:
                 continue
@@ -366,7 +390,7 @@ class Refusals(logging.Handler):
 def one_join(sim, rank, refusals):
     """Run one join on the history and check what it must leave behind."""
     rng = sim.rng
-    store = Counting(sim.store, sim.clock)
+    store = Counting(sim.store, sim.clock, sim.trip)
     joiner = Joiner()
     started = sim.clock.now
     given = started + sim.deadline
@@ -408,8 +432,11 @@ def one_join(sim, rank, refusals):
                     "without waiting for the round to move" % (refused, announced))
 
     # Bounded: the deadline given, moved at most by the rounds one join takes
-    # (GPU-234), and a dead dial.
-    bound = sim.deadline + (_membership.JOIN_MARGIN + 2) * sim.R * 1.3 + 2 * DEAD_DIAL + 1.0
+    # (GPU-234), and a dead dial. A round lasts, to the joiner, up to what it
+    # spent looking or dialling while the run moved: when the members die
+    # meanwhile, it never gets to measure again.
+    pace = sim.R * 1.3 + 2 * LOOK * sim.trip + 2 * DEAD_DIAL
+    bound = sim.deadline + (_membership.JOIN_MARGIN + 2) * pace + 2 * DEAD_DIAL + 1.0
     if ended - started > bound:
         fail.append("the join lasted %.2f s, past its bound of %.2f s" % (ended - started, bound))
 
@@ -470,16 +497,23 @@ def one_join(sim, rank, refusals):
         if really_over:
             # Asked once a second; a run that ended is not waited on (GPU-186).
             last = max(started, sim.last_leave)
-            if ended > last + 1.2:
+            # On a store that takes time the run can end under a joiner about
+            # to dial its members for the state, each of them gone.
+            slow = 2 * LOOK * sim.trip + len(sim.nodes) * DEAD_DIAL if sim.trip else 0.0
+            if ended > last + 1.2 + slow:
                 fail.append("the run ended at t=%.2f and the join waited until t=%.2f"
                             % (last, ended))
-        elif plan == "calm" and alive_at_start and sim.R * 1.5 < sim.deadline:
+        elif (plan == "calm" and alive_at_start and sim.R * 1.5 < sim.deadline
+              and sim.R > LOOK * sim.trip):
             # A joiner gets in when some member stays in the run throughout -
             # once the run moves within the deadline: ``deadline`` is how long
             # a run that does not move is waited for, and a first round
             # longer than it is one (the documented contract, GPU-234). A
             # member that was there when the join started and left during it
-            # is not one that stayed (GPU-568).
+            # is not one that stayed (GPU-568). And the members here never wait
+            # for a joiner they took in, as real ones do at its first round, so
+            # a round shorter than the joiner's look at the store is over
+            # before it can enter it.
             stayed = [rank for rank in alive_at_start if sim.nodes[rank].alive]
             if stayed:
                 fail.append("members %s stayed in the run and the joiner never got in"
@@ -554,8 +588,10 @@ def test_every_join_history_keeps_the_membership_invariants(harness):
     - it enters only with the acknowledgement of every member still passing
       boundaries (GPU-406), and a member acknowledges a joiner before it
       trains the round it accepted it at (GPU-279);
-    - it never announces a round a member has already passed (GPU-229), and no
-      member whose store answered raises on meeting an announcement late;
+    - it never announces a round a member has already passed (GPU-229), however
+      far it is from the store (GPU-643), and no member whose store answered
+      raises on meeting an announcement late, nor any member over a joiner that
+      never got in;
     - it enters holding the state of the round it enters;
     - a join to a run that ended gives up within about a second and ends the
       training as finished, through a script's ``except Exception``; a run

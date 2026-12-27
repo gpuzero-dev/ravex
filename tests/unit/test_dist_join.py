@@ -536,6 +536,40 @@ def test_one_failed_boundary_is_a_retry_not_a_death():
     )
 
 
+# ─── an announcement met after its round (GPU-643) ───────────────────────
+
+
+def test_a_late_announcement_does_not_stop_a_healthy_member():
+    """A replacement in Iceland for a run in Korea, rounds of two seconds: its
+    key landed a round late and the one healthy node left ended with it. The
+    joiner had published nothing, so the member goes on without it, does not
+    acknowledge, and takes in the later round the joiner asks for next."""
+    store = FakeStore()
+    member = _membership.Membership(store, 0, 1)
+    _membership.announce(store, 1, 26)
+
+    assert member.peers_at(27) == []
+    assert _membership.acknowledged(store, 1, [0]) == [0], (
+        "acknowledged for a round that is over: the joiner would enter it"
+    )
+
+    _membership.announce(store, 1, 30)
+    assert member.peers_at(28) == []
+    assert _membership.acknowledged(store, 1, [0]) == []
+    assert member.peers_at(30) == [1]
+
+
+def test_a_late_announcement_of_a_node_already_in_still_raises():
+    """The others took this member for dead and have averaged with the joiner:
+    that is two models, and there is nothing to carry on with."""
+    store = FakeStore()
+    member = _membership.Membership(store, 0, 1)
+    _membership.announce(store, 1, 26)
+    _membership.served(store, 1, 26)
+    with pytest.raises(_membership.MembershipError):
+        member.peers_at(27)
+
+
 # ─── a run whose starting nodes have all been replaced (GPU-408) ─────────
 
 

@@ -40,21 +40,31 @@ wrote it down announces ``r + 1`` (:data:`JOIN_MARGIN_FRESH`, GPU-213): the
 whole of round ``r`` is between its key and that boundary. One that may have
 seen it late, or a run whose rounds are about a store round trip
 (:data:`FRESH_ROUND_SECONDS`), announces ``r + 2`` (:data:`JOIN_MARGIN`), as
-every join did until GPU-213, at the cost of a round idle. Round numbers are in
+every join did until GPU-213, at the cost of a round idle. A joiner whose store
+calls take a good part of a round - a node on another continent - adds the
+rounds that go by while it reads and writes (GPU-643). Round numbers are in
 lockstep by construction (``OuterLoop.abandon_round`` advances the counter
 precisely so that a failed exchange does not desynchronise it, and the round
 rendezvous in ``DeltaExchange`` makes a node ahead wait for one behind), so the
 observed number means the same thing on every member.
 
-**What is left, and it raises rather than diverging.** A member could still see
-a join key for the first time *after* the round it was supposed to take effect
-— which means it has been averaging a different set than its peers. There is no
-repair for that from here: the models have already parted. It raises
-:class:`MembershipError`. Refusing the joiner and carrying on would be worse,
-because it is precisely the silent two-model outcome above, wearing the mask of
-a node that declined something. Reaching this means a store read at a round
-boundary took longer than a whole round, on a node that was therefore already
-unwell.
+**What is left: an announcement met too late.** A member could still see a join
+key for the first time *after* the round it was supposed to take effect. What
+that means depends on whether the joiner got in, and its mark
+(:data:`SERVED_KEY`) says so.
+
+Not in: nothing happened. A joiner publishes nothing until every live member
+has acknowledged it, so no round was averaged with it. The member does not
+acknowledge, the joiner asks again for a later round, and the run goes on. Until
+GPU-643 the member stopped here, so one slow newcomer - a replacement on another
+continent, with rounds of a couple of seconds - ended the run of the healthy
+nodes it had come to help.
+
+In: the others took this member for dead and have been averaging a different
+set. There is no repair for that from here: the models have already parted. It
+raises :class:`MembershipError`. Carrying on would be precisely the silent
+two-model outcome above. It takes a store that failed this member at every
+boundary since the announcement.
 
 **Monotone, and that is what makes a late read harmless.** The key is written
 once and never rewritten or deleted while the run is going, so a member that
@@ -148,8 +158,8 @@ ACK_KEY = "ravex/gpu121/ack/%d/%d"
 #: **What it does not save is the member.** A member takes an announcement in
 #: time at any boundary up to the admit round's own; one whose store reads
 #: fail at every one of them meets it after, and :meth:`Membership.refresh`
-#: raises :class:`MembershipError`. With the fresh margin of one round
-#: (GPU-213) the admit round's boundary is the only one, as the boundary
+#: raises :class:`MembershipError` if the joiner got in without it. With the
+#: fresh margin of one round (GPU-213) the admit round's boundary is the only one, as the boundary
 #: before it was with two. It leaves and rejoins, as it did before this key
 #: existed. That is a departure, which is safe - the round's set is decided on
 #: the store - and not two models.
@@ -327,6 +337,10 @@ class Membership:
         #: the acknowledgement is written once and not at every boundary for
         #: the rest of the run.
         self.acknowledged_joiners: set = set()
+
+        #: Announcements met too late and not taken in, with the round each
+        #: named, so each is logged once and not at every boundary (GPU-643).
+        self.refused: Dict[int, int] = {}
 
         #: Base numbers that declared they left (GPU-142). Only ever grows, so
         #: a number seen here is never asked about again.
@@ -509,6 +523,25 @@ class Membership:
             # At the admit round's own boundary is in time: this is read before
             # the round's peers are (GPU-213). After it is not.
             if known is None and admit < round_number:
+                # Harmless while the joiner is not in: with this member's
+                # acknowledgement missing it publishes nothing and asks again.
+                # Not acknowledged, or it would enter a round already closed.
+                try:
+                    got_in = bool(self.store.check([SERVED_KEY % peer]))
+                except Exception:
+                    # Not known yet: looked at again at the next boundary.
+                    continue
+                if not got_in:
+                    if self.refused.get(peer) != admit:
+                        self.refused[peer] = admit
+                        logger.warning(
+                            "Rank %d asked to join at round %d, and this node only "
+                            "sees it now, at round %d. Not taking it in: it has "
+                            "contributed nothing yet, and it asks again for a later "
+                            "round. Usually its link to the rendezvous is slow for "
+                            "rounds this short.", peer, admit, round_number,
+                        )
+                    continue
                 raise MembershipError(
                     "rank %d announced that it joins at round %d and this node "
                     "is only seeing that now, at round %d. It has therefore "
@@ -822,7 +855,9 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
        outer parameters down. Nothing is written for joiners on a run with
        none, so a run that never grows pays nothing for this.
     2. **Read what round they are on** and announce ``that + 1`` when it was
-       read as it moved, ``that + JOIN_MARGIN`` otherwise (GPU-213). The
+       read as it moved, ``that + JOIN_MARGIN`` otherwise (GPU-213), and
+       later still when the store is far enough away for rounds to go by
+       between the reading and the writing (GPU-643). The
        margin is a whole round of slack for every member to notice the
        announcement by the admit round's boundary, and it is what makes
        membership at a given round the same on all of them.
@@ -874,6 +909,7 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
     # round the members have already closed, every one of them raises seeing
     # it late, and the run is over. Found when a second node joined the same
     # run (GPU-229). So it is not an observation until it has moved.
+    looked = time.monotonic()
     stale = state_round(store)
     beats = 0
     beat(store, rank, beats)
@@ -889,6 +925,10 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
     moved_at: Optional[float] = None
     moved_to: Optional[int] = None
     round_seconds: Optional[float] = None
+    # The earliest that round can have started: when this node began the last
+    # look that did not show it yet. A look is a few store round trips, so on
+    # a far store "it just moved" can be most of a round ago (GPU-643).
+    started = looked
     given = deadline
 
     while time.monotonic() < deadline:
@@ -923,6 +963,7 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
                 )
                 break
 
+        before, looked = looked, time.monotonic()
         observed = state_round(store)
         if observed is None or observed == stale:
             time.sleep(poll)
@@ -939,6 +980,7 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
                 # The members' own measure, until this node has one.
                 round_seconds = run_pace(store) or round_seconds
             moved_at, moved_to = now, observed
+            started = before
         if round_seconds is not None and moved_at is not None and announced_at is not None:
             # The rounds until the announced one is over, from the last move,
             # and one more for the members' reports and the fetch.
@@ -954,14 +996,22 @@ def join(store, exchange, loop, rank: int, base_world: int, deadline: float,
         # and a round is long enough to cover the store round trips; two
         # otherwise, whenever it saw it (GPU-213).
         quick = fresh and round_seconds is not None and round_seconds >= FRESH_ROUND_SECONDS
-        floor = observed + (JOIN_MARGIN_FRESH if quick else JOIN_MARGIN)
+        margin = JOIN_MARGIN_FRESH if quick else JOIN_MARGIN
         if announced_at is None or announced_at < observed:
             # Either the first go, or the round announced has been passed
             # while this node was still getting ready - which is a join that
             # did not happen rather than one that half happened, because
             # nothing was published under it.
+            asked = time.monotonic()
             highest = observe(store, base_world, window) or -1
-            announced_at = max(floor, highest + 1)
+            if round_seconds:
+                # How old the round will be when the key lands, taking the
+                # write for as long as the read just made. Half a round of
+                # slack, since no two rounds last the same.
+                now = time.monotonic()
+                age = (now - started) + (now - asked)
+                margin = max(margin, 1 + int(age / round_seconds + 0.5))
+            announced_at = max(observed + margin, highest + 1)
             announced_from = observed
             announce(store, rank, announced_at)
             logger.info(

@@ -14,6 +14,12 @@
   it could skip several. It now reads them again, with the random state they
   had. This covers a `DataLoader` whose position Ravex counts, not one with a
   `state_dict()` of its own.
+- **A node joining from far away no longer stops the nodes already in the run
+  (GPU-643).** With rounds of a couple of seconds and a slow link to the
+  rendezvous, its request to join could arrive after the round it named, and
+  every healthy node that read it ended with `MembershipError`. The joining node
+  now allows for the time its own calls take, and a late request is turned down
+  and made again for a later round.
 
 ## 0.25.1 — 2026-12-27
 
