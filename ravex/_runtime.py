@@ -1160,6 +1160,8 @@ class RavexRuntime:
         if self._round_due:
             self._round_due = False
             self._close_outer_round()
+        if self.checkpoints._ranks_record_own_rng():
+            self.registry.keep_rng_at_top()
         if self._checkpoint_due:
             self._checkpoint_due = False
             self.checkpoint()

@@ -95,6 +95,16 @@ class CheckpointCoordinator:
         """Whether ``step`` is a checkpoint, and not one of the deltas between."""
         return step % self._rt.config.checkpoint_every == 0
 
+    def _ranks_record_own_rng(self) -> bool:
+        """Whether rank 0 writes the checkpoint for every rank, so that each one
+        keeps its own random state beside it (GPU-548). Not under the outer
+        loop, where every node has a store of its own and resumes on its own
+        clock."""
+        return (
+            self._rt.config.track_rng and _rt_mod.get_world_size() > 1
+            and not self._rt.config.outer_loop and not self._rt._per_rank_active()
+        )
+
     def checkpoint(self, final: bool = False, emergency: bool = False) -> bool:
         """Collect and hand off a checkpoint. Returns True if one was written.
 
@@ -147,16 +157,13 @@ class CheckpointCoordinator:
         # Before the rank gate, on every rank and with no peer involved: rank 0
         # alone writes the checkpoint, and its random state is only rank 0's.
         # Each rank keeps its own beside the store for the resume (GPU-548).
-        # Not under the outer loop, where every node has a store of its own and
-        # resumes on its own clock. Only at a checkpoint and on the way out, not
-        # at the saves of a delta window: those come at every step on a rank
-        # whose own Moonclip writes nothing, and rewriting the file there
-        # halved the run's speed. A rank killed outright resumes at the last
+        # Only at a checkpoint and on the way out, not at the saves of a delta
+        # window: those come at every step on a rank whose own Moonclip writes
+        # nothing, and rewriting the file there halved the run's speed. A rank killed outright resumes at the last
         # checkpoint either way, since it writes nothing on the way out.
         if (
             (final or emergency or self._rt.registry.step_count % self._rt.config.checkpoint_every == 0)
-            and self._rt.config.track_rng and _rt_mod.get_world_size() > 1
-            and not self._rt._per_rank_active() and not self._rt.config.outer_loop
+            and self._ranks_record_own_rng()
         ):
             from ravex import _rank_rng
 
@@ -164,6 +171,12 @@ class CheckpointCoordinator:
                 self._rt.config.storage.path, _rt_mod.get_rank(), self._rt.registry.step_count,
                 self._rt.registry.rng_for_checkpoint(),
             )
+            if final:
+                # The checkpoint is at the step rank 0 stopped at, which can be
+                # the one before or after this rank's. Without a record there
+                # the resume goes back to the last periodic checkpoint.
+                for near, rng in self._rt.registry.rng_around_stop().items():
+                    _rank_rng.save(self._rt.config.storage.path, _rt_mod.get_rank(), near, rng)
         if not sharded and not _rt_mod.is_main_process():
             return False
 

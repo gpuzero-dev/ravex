@@ -21,7 +21,7 @@ import hashlib
 import logging
 import random
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ravex._dist import ddp_buckets
@@ -131,6 +131,9 @@ class ObjectRegistry:
         #: The RNG as the last counted step left it, with that step, for a
         #: loop that has no DataLoader: see :meth:`keep_rng_at_step`.
         self._rng_at_step: Optional[Tuple[int, Dict[str, Any]]] = None
+        #: The RNG at the last two iteration tops, with their steps: see
+        #: :meth:`rng_around_stop`.
+        self._rng_at_tops: deque = deque(maxlen=2)
 
         # Strong references to what the last checkpoint saw. See `pin_live`.
         self._pinned: tuple = ()
@@ -685,6 +688,31 @@ class ObjectRegistry:
 
         self._rng_at_step = (self.step_count, self._collect_rng(torch))
 
+    def keep_rng_at_top(self) -> None:
+        """Remember the RNG a checkpoint of this step holds, at the top of the
+        next iteration, for :meth:`rng_around_stop`."""
+        if self._rng_at_tops and self._rng_at_tops[-1][0] == self.step_count:
+            self._rng_at_tops.pop()
+        self._rng_at_tops.append((self.step_count, self.rng_for_checkpoint()))
+
+    def rng_around_stop(self) -> Dict[int, Dict[str, Any]]:
+        """This rank's RNG at the steps next to the one it stopped at, by step.
+
+        A stop finds the ranks at different points of one iteration, so rank 0,
+        whose step the final checkpoint has, can be a step behind this rank or
+        a step ahead. Behind: the state kept at the top after that step. Ahead:
+        the live one. Rank 0 counted the step only after the gradients of every
+        rank were in, so this rank is past its forward, and what is left of the
+        step draws nothing.
+        """
+        # shortcut: one step either way, all that ranks waiting for each other's
+        # gradients can be apart; keep more tops if a run is seen to need them.
+        import torch
+
+        around = {step: rng for step, rng in self._rng_at_tops if step < self.step_count}
+        around[self.step_count + 1] = self._collect_rng(torch)
+        return around
+
     def sharded_layout(self, requested: str) -> str:
         """Settle on one layout for every sharded group in this checkpoint.
 
@@ -775,6 +803,7 @@ class ObjectRegistry:
 
         self.step_count = int(state.get("step", 0))
         self._rng_at_step = None
+        self._rng_at_tops.clear()
 
         saved_models = state.get("models", {})
         unmatched_models = []

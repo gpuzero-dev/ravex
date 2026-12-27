@@ -15,6 +15,8 @@ one rank has its SIGTERM and its peers do not: a gather there waits for ranks
 that are gone. So each rank writes its own, a few kilobytes, to a file of its
 own beside the store, at every checkpoint it reaches, with no peer involved;
 and on resume each rank reads its own back for the step the checkpoint is at.
+On the way out it records the steps next to its own too, because a stop can
+find rank 0 one step before or after it.
 
 The file sits beside the store (``<storage.path>.rng``), not in it: the store
 is the checkpoint engine's, and nothing else writes there. It lives where the

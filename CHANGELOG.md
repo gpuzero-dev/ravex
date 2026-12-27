@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A DDP run stopped with Ctrl-C resumes from its final checkpoint.** The stop
+  can find the ranks one step apart. The final checkpoint was written, but the
+  resume went back to the last periodic one, up to `checkpoint_every` steps
+  earlier, because not every rank had its random state for the final step.
+
 ## 0.25.1 — 2026-12-27
 
 ### Security

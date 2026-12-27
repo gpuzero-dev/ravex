@@ -118,7 +118,12 @@ def train():
             loss = nn.functional.mse_loss(model(inputs), targets)
             optimizer.zero_grad()
             loss.backward()
+            before, after = [int(r) for r in os.environ.get("STOP", "-1,-1").split(",")]
+            if dist.get_rank() == before and ravex.step() == 7:
+                raise KeyboardInterrupt  # a Ctrl-C that finds this rank short of step 8
             optimizer.step()
+            if dist.get_rank() == after and ravex.step() == 8:
+                raise KeyboardInterrupt  # and this one past it
             if os.environ.get("DIE_AT") and ravex.step() == int(os.environ["DIE_AT"]) and dist.get_rank() == 1:
                 # A machine that vanishes: no handler runs, nothing is written on the way out.
                 os.kill(os.getpid(), 9)
@@ -141,7 +146,7 @@ if __name__ == "__main__":
 '''
 
 
-def run(cwd, steps, mode, ranks, optimizer, data="sampler", die_at=None):
+def run(cwd, steps, mode, ranks, optimizer, data="sampler", die_at=None, stop=None):
     command = [
         sys.executable, "-m", "torch.distributed.run", "--nproc-per-node", str(ranks), "train.py"
     ]
@@ -152,10 +157,14 @@ def run(cwd, steps, mode, ranks, optimizer, data="sampler", die_at=None):
         # a test runs, so the children would otherwise fall back to gloo.
         RAVEX_TEST_CUDA="1" if CUDA else "0",
         DIE_AT=str(die_at or ""),
+        STOP=stop or "-1,-1",
     )
     result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=600, env=env)
     if die_at:
         assert result.returncode != 0, "rank 1 was to die at step %d" % die_at
+        return []
+    if stop:
+        assert result.returncode != 0, "the ranks were to stop around step 8"
         return []
     assert result.returncode == 0, result.stderr[-3000:]
     return [line for line in result.stdout.splitlines() if line.startswith(("start", "weights"))]
@@ -227,3 +236,28 @@ def test_a_rank_killed_outright_does_not_cost_the_run_its_exactness(tmp_path):
 
     assert int(resumed[0].split()[1]) > 0, resumed
     assert resumed[-1] == reference[-1]
+
+
+@pytest.mark.parametrize("data", ["sampler", "rng"])
+@pytest.mark.parametrize("before, after", [(1, 0), (0, 1)])
+def test_ranks_stopped_a_step_apart_resume_from_the_final_checkpoint(tmp_path, before, after, data):
+    """A Ctrl-C reaches the ranks at any point of the iteration: one is still
+    short of ``optimizer.step()`` while the other is past it, so they leave a
+    step apart. The final checkpoint is at rank 0's step, and rank 1 recorded
+    its random state only at its own: the resume found no newer step both had
+    than the last periodic checkpoint, and went back to it (seen in CI on
+    2026-12-27, back to 150 from a stop at 200)."""
+    whole, stopped = tmp_path / "whole", tmp_path / "stopped"
+    for directory in (whole, stopped):
+        directory.mkdir()
+        (directory / "train.py").write_text(SCRIPT, encoding="utf-8")
+
+    reference = run(whole, 12, "ddp", 2, "sgd", data=data)
+    run(stopped, 12, "ddp", 2, "sgd", data=data, stop="%d,%d" % (before, after))
+    resumed = run(stopped, 12, "ddp", 2, "sgd", data=data)
+
+    assert resumed[0] == "start %d" % (8 if after == 0 else 7)
+    if (before, data) != (0, "sampler"):
+        # Not compared there: a stop between a DataLoader's batch and its step
+        # saves the batch as trained, on one process too, whatever the ranks do.
+        assert resumed[-1] == reference[-1]
